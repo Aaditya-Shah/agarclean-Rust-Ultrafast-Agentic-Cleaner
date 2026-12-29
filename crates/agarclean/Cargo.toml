@@ -1,0 +1,24 @@
+[package]
+name = "agarclean"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "agarclean"
+path = "src/main.rs"
+
+[dependencies]
+agarclean-core = { path = "../agarclean-core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+axum.workspace = true
+clap.workspace = true
+uuid.workspace = true
+dirs.workspace = true

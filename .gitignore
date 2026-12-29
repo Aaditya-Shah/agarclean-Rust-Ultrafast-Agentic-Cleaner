@@ -1,0 +1,11 @@
+/target
+*.log
+*.vault
+*.agvault
+*.env
+.env.*
+keys.enc.json
+audit_logs/
+*.bak
+.DS_Store
+Thumbs.db

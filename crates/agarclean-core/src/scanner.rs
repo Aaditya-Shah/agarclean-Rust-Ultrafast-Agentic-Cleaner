@@ -1,0 +1,351 @@
+use crate::{format_bytes, is_reparse_or_symlink};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::Instant;
+use sysinfo::Disks;
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriveInfo {
+    pub name: String,
+    pub mount_point: String,
+    pub file_system: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+    pub used_percent: f64,
+    pub total_human: String,
+    pub available_human: String,
+    pub used_human: String,
+    pub kind: String,
+    pub is_removable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryStat {
+    pub category: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub human: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderSize {
+    pub path: String,
+    pub bytes: u64,
+    pub human: String,
+    pub files: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LargeFile {
+    pub path: String,
+    pub bytes: u64,
+    pub human: String,
+    pub extension: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanReport {
+    pub root: String,
+    pub total_files: u64,
+    pub total_dirs: u64,
+    pub total_bytes: u64,
+    pub total_human: String,
+    pub skipped_entries: u64,
+    pub elapsed_ms: u128,
+    pub categories: Vec<CategoryStat>,
+    pub top_folders: Vec<FolderSize>,
+    pub largest_files: Vec<LargeFile>,
+    pub empty_dirs: Vec<String>,
+}
+
+pub fn list_drives() -> Vec<DriveInfo> {
+    let disks = Disks::new_with_refreshed_list();
+    let mut out = Vec::new();
+    for d in disks.list() {
+        let total = d.total_space();
+        if total == 0 {
+            continue;
+        }
+        let avail = d.available_space();
+        let used = total.saturating_sub(avail);
+        let pct = if total > 0 {
+            (used as f64 / total as f64) * 100.0
+        } else {
+            0.0
+        };
+        out.push(DriveInfo {
+            name: d.name().to_string_lossy().to_string(),
+            mount_point: d.mount_point().to_string_lossy().to_string(),
+            file_system: d.file_system().to_string_lossy().to_string(),
+            total_bytes: total,
+            available_bytes: avail,
+            used_bytes: used,
+            used_percent: (pct * 10.0).round() / 10.0,
+            total_human: format_bytes(total),
+            available_human: format_bytes(avail),
+            used_human: format_bytes(used),
+            kind: format!("{:?}", d.kind()),
+            is_removable: d.is_removable(),
+        });
+    }
+    out.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+    out
+}
+
+pub fn classify_path(path: &Path) -> &'static str {
+    let lower = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    if lower.contains("\\node_modules\\") {
+        return "node_modules";
+    }
+    if lower.contains("\\target\\debug\\") || lower.contains("\\target\\release\\") {
+        return "rust_target";
+    }
+    if lower.contains("\\cache\\")
+        || lower.contains("\\code cache\\")
+        || lower.contains("\\gpucache\\")
+        || lower.contains("\\.cargo\\registry\\")
+        || lower.contains("\\npm-cache\\")
+        || lower.contains("\\pip\\cache\\")
+        || lower.contains("\\uv\\cache\\")
+        || lower.contains("\\.bun\\install\\cache\\")
+        || lower.contains("\\d3dscache\\")
+    {
+        return "cache";
+    }
+    if lower.contains("\\temp\\") || lower.contains("\\tmp\\") || lower.contains("\\crashdumps\\") {
+        return "temp";
+    }
+    if matches!(
+        ext.as_str(),
+        "exe" | "msi" | "apk" | "xapk" | "msix" | "dmg" | "deb" | "rpm" | "appimage"
+    ) {
+        return "installers";
+    }
+    if matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "bmp" | "svg" | "raw" | "cr2" | "mp4"
+            | "mkv" | "mov" | "avi" | "webm" | "wmv" | "mp3" | "wav" | "flac" | "m4a" | "ogg"
+    ) {
+        return "media";
+    }
+    if matches!(
+        ext.as_str(),
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "csv" | "tex"
+            | "epub"
+    ) {
+        return "documents";
+    }
+    if matches!(ext.as_str(), "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso") {
+        return "archives";
+    }
+    if matches!(ext.as_str(), "sys" | "dmp" | "vhdx" | "vmdk" | "ova") {
+        return "system_virtual";
+    }
+    if matches!(
+        ext.as_str(),
+        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "cpp" | "c" | "h" | "json"
+            | "toml" | "yaml" | "yml" | "html" | "css" | "sql" | "sh" | "ps1" | "bat"
+    ) {
+        return "code";
+    }
+    "other"
+}
+
+pub fn scan_storage(root: &Path, max_depth: Option<usize>, top_n: usize) -> ScanReport {
+    let start = Instant::now();
+    let mut total_files = 0u64;
+    let mut total_dirs = 0u64;
+    let mut total_bytes = 0u64;
+    let mut skipped = 0u64;
+
+    let mut cat_map: HashMap<&'static str, (u64, u64)> = HashMap::new();
+    let mut top_folder_map: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut large_files: Vec<LargeFile> = Vec::new();
+    let mut empty_dirs: Vec<String> = Vec::new();
+
+    let mut walker = WalkDir::new(root).follow_links(false);
+    if let Some(depth) = max_depth {
+        walker = walker.max_depth(depth);
+    }
+
+    let root_comp_count = root.components().count();
+
+    for entry in walker.into_iter().filter_entry(|e| {
+        if e.depth() == 0 {
+            return true;
+        }
+        !is_reparse_or_symlink(e.path())
+    }) {
+        let Ok(ent) = entry else {
+            skipped += 1;
+            continue;
+        };
+        let path = ent.path();
+        let ft = ent.file_type();
+
+        if ft.is_dir() {
+            if ent.depth() > 0 {
+                total_dirs += 1;
+                if empty_dirs.len() < 200 {
+                    if let Ok(mut rd) = fs::read_dir(path) {
+                        if rd.next().is_none() {
+                            empty_dirs.push(path.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if !ft.is_file() {
+            continue;
+        }
+
+        let Ok(meta) = ent.metadata() else {
+            skipped += 1;
+            continue;
+        };
+
+        let size = meta.len();
+        total_files += 1;
+        total_bytes += size;
+
+        let cat = classify_path(path);
+        let entry_cat = cat_map.entry(cat).or_insert((0, 0));
+        entry_cat.0 += 1;
+        entry_cat.1 += size;
+
+        // Bucket under direct child folder of root
+        let comps: Vec<_> = path.components().collect();
+        let bucket = if comps.len() > root_comp_count + 1 {
+            let mut p = root.to_path_buf();
+            p.push(comps[root_comp_count].as_os_str());
+            p.to_string_lossy().to_string()
+        } else {
+            format!("{} (root files)", root.to_string_lossy())
+        };
+        let fb = top_folder_map.entry(bucket).or_insert((0, 0));
+        fb.0 += 1;
+        fb.1 += size;
+
+        // Track largest files (keep list bounded)
+        if large_files.len() < top_n.max(20) {
+            large_files.push(LargeFile {
+                path: path.to_string_lossy().to_string(),
+                bytes: size,
+                human: format_bytes(size),
+                extension: path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase(),
+                category: cat.to_string(),
+            });
+            if large_files.len() == top_n.max(20) {
+                large_files.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+            }
+        } else if let Some(last) = large_files.last() {
+            if size > last.bytes {
+                large_files.pop();
+                large_files.push(LargeFile {
+                    path: path.to_string_lossy().to_string(),
+                    bytes: size,
+                    human: format_bytes(size),
+                    extension: path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_lowercase(),
+                    category: cat.to_string(),
+                });
+                large_files.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+            }
+        }
+    }
+
+    large_files.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    large_files.truncate(top_n);
+
+    let mut categories: Vec<CategoryStat> = cat_map
+        .into_iter()
+        .map(|(k, (files, bytes))| CategoryStat {
+            category: k.to_string(),
+            files,
+            bytes,
+            human: format_bytes(bytes),
+        })
+        .collect();
+    categories.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+
+    let mut top_folders: Vec<FolderSize> = top_folder_map
+        .into_iter()
+        .map(|(path, (files, bytes))| FolderSize {
+            path,
+            bytes,
+            human: format_bytes(bytes),
+            files,
+        })
+        .collect();
+    top_folders.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    top_folders.truncate(top_n);
+
+    ScanReport {
+        root: root.to_string_lossy().to_string(),
+        total_files,
+        total_dirs,
+        total_bytes,
+        total_human: format_bytes(total_bytes),
+        skipped_entries: skipped,
+        elapsed_ms: start.elapsed().as_millis(),
+        categories,
+        top_folders,
+        largest_files: large_files,
+        empty_dirs,
+    }
+}
+
+pub fn find_large_files(root: &Path, min_bytes: u64, limit: usize) -> Vec<LargeFile> {
+    let mut found = Vec::new();
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_reparse_or_symlink(e.path()))
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let size = meta.len();
+        if size >= min_bytes {
+            let path = entry.path();
+            found.push(LargeFile {
+                path: path.to_string_lossy().to_string(),
+                bytes: size,
+                human: format_bytes(size),
+                extension: path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase(),
+                category: classify_path(path).to_string(),
+            });
+        }
+    }
+    found.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    found.truncate(limit);
+    found
+}

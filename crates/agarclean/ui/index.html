@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgarClean Studio</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <img src="/logo.svg" width="36" height="36" alt="AgarClean emblem">
+        <div>
+          <div class="brand-name">Agar<span>Clean</span></div>
+          <div class="brand-sub" id="version-label">v0.1.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="overview" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          Overview
+        </button>
+        <button class="nav-item" data-view="scanner" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 12l6-4"/><circle cx="12" cy="12" r="2"/></svg>
+          Storage Scanner
+        </button>
+        <button class="nav-item" data-view="duplicates" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+          Duplicates
+        </button>
+        <button class="nav-item" data-view="cleaner" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+          Safe Cleaner
+        </button>
+        <button class="nav-item" data-view="backups" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          Backups &amp; Archives
+        </button>
+        <button class="nav-item" data-view="vault" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          Secrets &amp; Vault
+        </button>
+        <button class="nav-item" data-view="agent" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          AI Agent
+        </button>
+        <button class="nav-item" data-view="providers" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9l2.1 2.1m10 10l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>
+          Providers &amp; Keys
+        </button>
+        <button class="nav-item" data-view="doctor" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l3-7 4 14 2-7h3"/></svg>
+          Shell Doctor &amp; MCP
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="theme-toggle" class="btn btn-ghost btn-sm" type="button" aria-label="Toggle color theme">Switch Theme</button>
+        <div class="config-path" id="config-home-label" title="AgarClean storage directory"></div>
+      </div>
+    </aside>
+
+    <main class="main-area" id="main-content">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Overview</h1>
+          <p id="page-subtitle" class="subtitle">Live drive telemetry, safe reclaimable cache, and verified operations.</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="status-pill" id="active-model-pill" title="Active AI provider and model">Loading provider...</span>
+          <button id="refresh-all-btn" class="btn btn-secondary btn-sm" type="button">Refresh Drives</button>
+        </div>
+      </header>
+
+      <div id="toast-bar" class="toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- OVERVIEW -->
+      <section class="view active" id="view-overview">
+        <div class="summary-strip" id="overview-summary"></div>
+        <h2 class="section-heading">Connected Drives</h2>
+        <div class="drive-grid" id="drives-grid">
+          <div class="empty-state">Reading live disk capacities from the operating system...</div>
+        </div>
+        <h2 class="section-heading">Recent Audit Events</h2>
+        <div class="panel">
+          <div class="table-wrap" id="overview-audit"></div>
+        </div>
+      </section>
+
+      <!-- STORAGE SCANNER -->
+      <section class="view" id="view-scanner">
+        <form class="panel control-bar" id="scan-form">
+          <div class="field grow">
+            <label for="scan-path">Directory or Drive</label>
+            <input id="scan-path" type="text" placeholder="e.g. D:\ or F:\PROJECTS" required>
+          </div>
+          <div class="field narrow">
+            <label for="scan-depth">Max Depth</label>
+            <input id="scan-depth" type="number" min="1" max="32" placeholder="Unlimited">
+          </div>
+          <button class="btn btn-primary" type="submit" id="scan-submit">Scan Storage</button>
+        </form>
+        <div id="scan-results">
+          <div class="empty-state">Enter a drive or folder path above to map categories, top folders, largest files, and empty directories.</div>
+        </div>
+      </section>
+
+      <!-- DUPLICATES -->
+      <section class="view" id="view-duplicates">
+        <form class="panel control-bar" id="dupes-form">
+          <div class="field grow">
+            <label for="dupes-paths">Paths (comma-separated)</label>
+            <input id="dupes-paths" type="text" placeholder="e.g. D:\Photos, F:\Downloads" required>
+          </div>
+          <div class="field narrow">
+            <label for="dupes-min-mb">Min MB</label>
+            <input id="dupes-min-mb" type="number" min="0" value="1">
+          </div>
+          <button class="btn btn-primary" type="submit" id="dupes-submit">Find Verified Dupes</button>
+        </form>
+        <div class="note-banner">Zero-trust pipeline: groups by exact byte size, runs BLAKE3 partial hash (first + last 64 KB), and verifies full SHA-256 before flagging any duplicate.</div>
+        <div id="dupes-results">
+          <div class="empty-state">Run a duplicate check to inspect SHA-256 verified groups and choose what moves to Recycle Bin.</div>
+        </div>
+      </section>
+
+      <!-- SAFE CLEANER -->
+      <section class="view" id="view-cleaner">
+        <div class="panel toolbar-row">
+          <div>
+            <strong id="cleaner-total-label">Scanning caches...</strong>
+            <div class="muted small">Dry-run is enabled by default. Protected OS and backup paths are blocked.</div>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-secondary btn-sm" id="cleaner-refresh" type="button">Rescan</button>
+            <button class="btn btn-secondary btn-sm" id="cleaner-select-low" type="button">Select Low Risk</button>
+            <button class="btn btn-secondary btn-sm" id="cleaner-dryrun" type="button">Preview Dry Run</button>
+            <button class="btn btn-danger btn-sm" id="cleaner-apply" type="button">Clean Selected</button>
+          </div>
+        </div>
+        <div class="panel" id="cleaner-list"></div>
+        <div id="cleaner-output"></div>
+      </section>
+
+      <!-- BACKUPS & ARCHIVES -->
+      <section class="view" id="view-backups">
+        <div class="split-two">
+          <div class="panel">
+            <h2>SHA-256 Verified Backup &amp; Organizer</h2>
+            <p class="muted small">Copies files into organized packs (PHOTO_VIDEO_PACK_BACKUPS, DOCS_PDF_PACK_BACKUPS, APKS_EXE_INSTALLERS, PRE_FORMAT_SAFE_BACKUP), verifies destination SHA-256, and writes BACKUP_MANIFEST.csv.</p>
+            <form id="backup-form" class="stack-form">
+              <div class="field"><label for="bk-source">Source Path</label><input id="bk-source" required placeholder="e.g. C:\Users\You\Documents"></div>
+              <div class="field"><label for="bk-dest">Backup Destination</label><input id="bk-dest" required placeholder="e.g. F:\MASTER_BACKUPS"></div>
+              <label class="checkbox-row"><input type="checkbox" id="bk-organize" checked> Auto-sort into media, docs, installers, and config packs</label>
+              <label class="checkbox-row"><input type="checkbox" id="bk-dry" checked> Dry run only (plan without copying)</label>
+              <label class="checkbox-row"><input type="checkbox" id="bk-recycle"> Move verified source to Recycle Bin after matching SHA-256</label>
+              <button class="btn btn-primary" type="submit" id="bk-submit">Run Backup Task</button>
+            </form>
+            <div id="backup-output" class="mt"></div>
+          </div>
+
+          <div class="panel">
+            <h2>Archive Inspector &amp; Magic-Byte Recovery</h2>
+            <p class="muted small">Inspect .zip or .7z contents before deciding whether to move zipped or extract, and recover extensionless media or PDFs by binary header.</p>
+            <form id="archive-form" class="stack-form">
+              <div class="field"><label for="arch-path">Archive File (.zip / .7z)</label><input id="arch-path" placeholder="e.g. F:\Archives\backup.7z"></div>
+              <button class="btn btn-secondary" type="submit">Inspect Archive</button>
+            </form>
+            <div id="archive-output" class="mt"></div>
+            <hr class="divider">
+            <form id="extless-form" class="stack-form">
+              <div class="field"><label for="ext-path">Folder with Extensionless Files</label><input id="ext-path" placeholder="e.g. F:\WhatsApp_Unknown"></div>
+              <button class="btn btn-secondary" type="submit">Detect Real File Types</button>
+            </form>
+            <div id="extless-output" class="mt"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECRETS & VAULT -->
+      <section class="view" id="view-vault">
+        <div class="panel">
+          <h2>Secret Scanner (GitHub Pre-Push Gate)</h2>
+          <form class="control-bar tight" id="secrets-form">
+            <div class="field grow"><label for="sec-path">Directory or File</label><input id="sec-path" required placeholder="e.g. E:\PROJECTS\my-repo"></div>
+            <button class="btn btn-primary" type="submit">Scan for Secrets</button>
+          </form>
+          <div id="secrets-output" class="mt"></div>
+        </div>
+
+        <div class="split-two mt">
+          <div class="panel">
+            <h2>AES-256-GCM File Vault (.agvault)</h2>
+            <form id="vault-pack-form" class="stack-form">
+              <div class="field"><label for="vp-in">Input File</label><input id="vp-in" required placeholder="e.g. .env or id_ed25519"></div>
+              <div class="field"><label for="vp-out">Output Vault Path</label><input id="vp-out" required placeholder="e.g. F:\Secrets\env.agvault"></div>
+              <div class="field"><label for="vp-pass">Passphrase (min 6 chars)</label><input id="vp-pass" type="password" required minlength="6" placeholder="Vault passphrase"></div>
+              <div class="btn-group">
+                <button class="btn btn-primary" type="submit" id="vp-pack-btn">Encrypt &amp; Pack</button>
+                <button class="btn btn-secondary" type="button" id="vp-unpack-btn">Decrypt &amp; Unpack</button>
+              </div>
+            </form>
+            <div id="vault-output" class="mt"></div>
+          </div>
+
+          <div class="panel">
+            <h2>Selective GitHub Backup Kit</h2>
+            <form id="ghkit-form" class="stack-form">
+              <div class="field"><label for="gh-src">Local Source Folder</label><input id="gh-src" required placeholder="e.g. E:\PROJECTS\app"></div>
+              <div class="field"><label for="gh-out">Output Kit Folder</label><input id="gh-out" required placeholder="e.g. F:\BACKUP_KITS\app"></div>
+              <div class="row-2">
+                <div class="field"><label for="gh-owner">GitHub User / Org</label><input id="gh-owner" value="Aaditya-Shah"></div>
+                <div class="field"><label for="gh-repo">Repository Name</label><input id="gh-repo" required placeholder="my-backup-pack"></div>
+              </div>
+              <label class="checkbox-row"><input type="checkbox" id="gh-private" checked> Mark as private repository</label>
+              <button class="btn btn-primary" type="submit">Generate Kit</button>
+            </form>
+            <div id="ghkit-output" class="mt"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- AI AGENT -->
+      <section class="view" id="view-agent">
+        <div class="panel control-bar">
+          <div class="field"><label for="agent-provider">Provider</label><select id="agent-provider"></select></div>
+          <div class="field grow"><label for="agent-model">Model</label><input id="agent-model" list="agent-model-list" placeholder="Select or type model ID"><datalist id="agent-model-list"></datalist></div>
+          <div class="field"><label for="agent-mode">Safety Mode</label>
+            <select id="agent-mode">
+              <option value="audit">Audit Only (read-only)</option>
+              <option value="approve" selected>Approve Actions (safe)</option>
+              <option value="safe_auto">Safe Auto-Clean (caches)</option>
+            </select>
+          </div>
+          <button class="btn btn-secondary" id="agent-refresh-models" type="button">Refresh Models</button>
+        </div>
+
+        <div class="prompt-chips">
+          <button class="chip" type="button" data-prompt="List my drives, identify what can be safely cleaned right now, and give me a prioritized plan.">Audit drives &amp; reclaim plan</button>
+          <button class="chip" type="button" data-prompt="Check Windows Explorer health, startup entries, disconnected drives, and icon cache status.">Run Shell Doctor check</button>
+          <button class="chip" type="button" data-prompt="List all safe rebuildable caches with exact byte sizes and risk levels.">Inspect safe caches</button>
+          <button class="chip" type="button" data-prompt="Show my recent AgarClean audit log events and summarize what has been cleaned or verified.">Summarize audit logs</button>
+        </div>
+
+        <div class="panel chat-box" id="chat-messages">
+          <div class="empty-state">Select a provider, save your API key under Providers &amp; Keys (or run Ollama locally), and ask AgarClean to audit your machine using real Rust tools.</div>
+        </div>
+
+        <form class="panel chat-input-row" id="chat-form">
+          <label for="chat-prompt" class="sr-only">Message to AgarClean AI agent</label>
+          <input id="chat-prompt" type="text" placeholder="Ask AgarClean to scan a drive, find duplicates, check secrets, or plan a backup..." required>
+          <button class="btn btn-primary" type="submit" id="chat-send">Send</button>
+        </form>
+      </section>
+
+      <!-- PROVIDERS & KEYS -->
+      <section class="view" id="view-providers">
+        <div class="note-banner">API keys are encrypted locally using AES-256-GCM (PBKDF2-HMAC-SHA256) in <code id="keys-file-note">keys.enc.json</code>. Keys are never echoed back to the UI or written in plaintext. Environment variables (for example <code>OPENROUTER_API_KEY</code>) also work automatically.</div>
+        <div class="providers-layout">
+          <div class="panel provider-list" id="provider-list"></div>
+          <div class="panel" id="provider-editor">
+            <div class="empty-state">Select a provider on the left to configure its API key, endpoint URL, refresh live models, and choose your active model.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SHELL DOCTOR & MCP -->
+      <section class="view" id="view-doctor">
+        <div class="panel toolbar-row">
+          <div>
+            <strong>Windows Shell Doctor</strong>
+            <div class="muted small">Inspects HKCU startups, Startup folder scripts, disconnected mapped drives, icon cache integrity, and shell overrides.</div>
+          </div>
+          <button class="btn btn-primary btn-sm" id="doctor-run" type="button">Run Diagnostics</button>
+        </div>
+        <div id="doctor-output" class="mt"></div>
+
+        <div class="split-two mt">
+          <div class="panel">
+            <h2>MCP Server Configuration</h2>
+            <p class="muted small">Paste into OpenCode, Claude Code, Antigravity, or Cursor MCP settings to give your AI agents direct access to AgarClean tools over stdio JSON-RPC 2.0.</p>
+            <pre class="code-box" id="mcp-config-box"></pre>
+            <button class="btn btn-secondary btn-sm mt-sm" id="copy-mcp-btn" type="button">Copy MCP JSON</button>
+          </div>
+          <div class="panel">
+            <h2>CLI Quick Reference</h2>
+            <pre class="code-box" id="cli-ref-box">agarclean drives
+agarclean scan --path D:\ --top 20
+agarclean dupes --path D:\Photos --min-mb 2
+agarclean clean                    # dry-run preview
+agarclean clean --apply            # clean safe caches
+agarclean backup --source D:\Docs --dest F:\BACKUP --apply
+agarclean secrets --path E:\PROJECTS\app --fail-on-hit
+agarclean vault pack -i .env -o env.agvault --passphrase "..."
+agarclean models --provider openrouter --refresh
+agarclean agent "Audit my drives and safe caches"
+agarclean mcp                      # stdio MCP server
+agarclean shell-doctor</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div class="modal-backdrop" id="confirm-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <h2 id="confirm-title">Confirm Action</h2>
+      <p id="confirm-body"></p>
+      <div class="btn-group right mt">
+        <button class="btn btn-secondary" id="confirm-cancel" type="button">Cancel</button>
+        <button class="btn btn-danger" id="confirm-ok" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
