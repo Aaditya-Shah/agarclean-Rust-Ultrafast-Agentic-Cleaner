@@ -1,8 +1,8 @@
 use agarclean_core::{
     agent::{self, AgentMessage},
-    archives, audit, backup, cleaner, duplicates, format_bytes, github_kit, mcp,
+    archives, audit, backup, cleaner, compression, duplicates, format_bytes, github_kit, mcp,
     providers::{self, ProviderConfig},
-    scanner, secrets, shell_doctor, AppPaths,
+    scanner, secrets, shell_doctor, system_cmds, AppPaths,
 };
 use axum::{
     extract::State,
@@ -140,6 +140,56 @@ enum Commands {
         repo: String,
         #[arg(long)]
         public: bool,
+    },
+    /// Build a hierarchical Ubuntu Baobab-style disk usage map
+    DiskMap {
+        #[arg(short, long, default_value = ".")]
+        path: String,
+        #[arg(long, default_value_t = 3)]
+        max_depth: usize,
+        #[arg(long, default_value_t = 12)]
+        max_children: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compress a file or directory to .zip (native Rust) or .7z (LZMA2 + optional AES-256 header encryption)
+    Compress {
+        #[arg(short, long)]
+        input: String,
+        #[arg(short, long)]
+        output: String,
+        #[arg(short, long, default_value = "zip")]
+        format: String,
+        #[arg(short, long, default_value_t = 6)]
+        level: u8,
+        #[arg(long)]
+        passphrase: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Extract a .zip, .7z, .rar, or .tar archive
+    Extract {
+        #[arg(short, long)]
+        input: String,
+        #[arg(short, long)]
+        dest: String,
+        #[arg(long)]
+        passphrase: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Relaunch AgarClean with Windows Administrator (UAC) elevation
+    Elevate {
+        #[arg(long)]
+        yolo: bool,
+    },
+    /// Run a system maintenance command (medium/high risk requires --confirm)
+    Cmd {
+        command: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Audit Windows startups, disconnected network drives, icon cache, and shell hijacks
     ShellDoctor {
@@ -359,6 +409,49 @@ async fn main() -> anyhow::Result<()> {
             let rep = github_kit::generate_kit(&PathBuf::from(&source), &PathBuf::from(&out), &owner, &repo, !public)?;
             println!("{}", serde_json::to_string_pretty(&rep)?);
         }
+        Commands::DiskMap { path, max_depth, max_children, json } => {
+            let tree = scanner::build_disk_map(&PathBuf::from(&path), max_depth, max_children);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&tree)?);
+            } else {
+                println!("Disk Map: {} ({}, {} files)", tree.path, tree.human, tree.files);
+                for c in &tree.children {
+                    println!("  {:>6.1}%  {:>10}  {}", c.percent_of_parent, c.human, c.name);
+                }
+            }
+        }
+        Commands::Compress { input, output, format, level, passphrase, json } => {
+            let res = compression::compress_path(&paths, &PathBuf::from(&input), &PathBuf::from(&output), &format, level, passphrase.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!("Compressed {} ({}) -> {} ({}) | {:.1}% saved | {} ms | SHA-256 {}", res.input, res.original_human, res.output, res.compressed_human, res.saved_percent, res.elapsed_ms, &res.sha256[..12]);
+            }
+        }
+        Commands::Extract { input, dest, passphrase, json } => {
+            let res = compression::extract_archive(&paths, &PathBuf::from(&input), &PathBuf::from(&dest), passphrase.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!("Extracted {} file(s) from {} -> {} ({} ms)", res.files_extracted, res.archive, res.destination, res.elapsed_ms);
+            }
+        }
+        Commands::Elevate { yolo } => {
+            let args: Vec<String> = if yolo { vec!["gui".into()] } else { vec![] };
+            let msg = system_cmds::relaunch_elevated(&args)?;
+            println!("{}", msg);
+        }
+        Commands::Cmd { command, confirm, json } => {
+            let res = system_cmds::run_command(&paths, &command, confirm)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!("[exit={} elevated={} {}ms]\n{}", res.exit_code, res.elevated, res.elapsed_ms, res.stdout);
+                if !res.stderr.is_empty() {
+                    eprintln!("{}", res.stderr);
+                }
+            }
+        }
         Commands::ShellDoctor { json } => {
             let rep = shell_doctor::diagnose();
             if json {
@@ -441,12 +534,15 @@ async fn start_gui(paths: AppPaths, port: u16, no_open: bool) -> anyhow::Result<
         .route("/api/bootstrap", get(api_bootstrap))
         .route("/api/drives", get(api_drives))
         .route("/api/scan", post(api_scan))
+        .route("/api/disk-map", post(api_disk_map))
         .route("/api/dupes", post(api_dupes))
         .route("/api/delete", post(api_delete))
         .route("/api/caches", get(api_caches))
         .route("/api/caches/clean", post(api_clean_caches))
         .route("/api/archive/inspect", post(api_inspect_archive))
         .route("/api/archive/extensionless", post(api_extensionless))
+        .route("/api/compress", post(api_compress))
+        .route("/api/extract", post(api_extract))
         .route("/api/backup", post(api_backup))
         .route("/api/secrets/scan", post(api_secrets_scan))
         .route("/api/vault/pack", post(api_vault_pack))
@@ -454,6 +550,11 @@ async fn start_gui(paths: AppPaths, port: u16, no_open: bool) -> anyhow::Result<
         .route("/api/github-kit", post(api_github_kit))
         .route("/api/shell-doctor", get(api_shell_doctor))
         .route("/api/shell-doctor/disconnect", post(api_disconnect_drive))
+        .route("/api/admin/status", get(api_admin_status))
+        .route("/api/admin/elevate", post(api_admin_elevate))
+        .route("/api/commands/presets", get(api_cmd_presets))
+        .route("/api/commands/run", post(api_cmd_run))
+        .route("/api/open-folder", post(api_open_folder))
         .route("/api/providers", get(api_get_providers))
         .route("/api/providers/save", post(api_save_provider))
         .route("/api/providers/key", post(api_set_provider_key))
@@ -544,6 +645,7 @@ async fn api_bootstrap(State(st): State<Arc<AppState>>, headers: HeaderMap) -> R
 
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "elevated": system_cmds::is_elevated(),
         "home": st.paths.home.to_string_lossy(),
         "exe_path": exe_path,
         "drives": drives,
@@ -804,4 +906,109 @@ async fn api_agent_chat(State(st): State<Arc<AppState>>, headers: HeaderMap, Jso
 async fn api_audit(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(r) = check_auth(&headers, &st.token) { return r; }
     Json(audit::read_recent(&st.paths, 100)).into_response()
+}
+
+#[derive(Deserialize)]
+struct DiskMapReq { path: String, max_depth: Option<usize>, max_children: Option<usize> }
+async fn api_disk_map(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<DiskMapReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let p = PathBuf::from(&req.path);
+    if !p.exists() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("Path not found: {}", p.display()) }))).into_response();
+    }
+    let depth = req.max_depth.unwrap_or(3).clamp(1, 5);
+    let children = req.max_children.unwrap_or(14).clamp(4, 24);
+    let res = tokio::task::spawn_blocking(move || scanner::build_disk_map(&p, depth, children)).await;
+    match res {
+        Ok(tree) => Json(tree).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CompressReq { input: String, output: String, format: Option<String>, level: Option<u8>, passphrase: Option<String> }
+async fn api_compress(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<CompressReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let paths = st.paths.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        compression::compress_path(
+            &paths,
+            &PathBuf::from(req.input),
+            &PathBuf::from(req.output),
+            req.format.as_deref().unwrap_or("zip"),
+            req.level.unwrap_or(6),
+            req.passphrase.as_deref(),
+        )
+    }).await;
+    match res {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExtractReq { archive: String, dest: String, passphrase: Option<String> }
+async fn api_extract(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<ExtractReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let paths = st.paths.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        compression::extract_archive(
+            &paths,
+            &PathBuf::from(req.archive),
+            &PathBuf::from(req.dest),
+            req.passphrase.as_deref(),
+        )
+    }).await;
+    match res {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_admin_status(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    Json(json!({ "elevated": system_cmds::is_elevated() })).into_response()
+}
+
+async fn api_admin_elevate(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    match system_cmds::relaunch_elevated(&["gui".to_string()]) {
+        Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_cmd_presets(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    Json(system_cmds::preset_commands()).into_response()
+}
+
+#[derive(Deserialize)]
+struct RunCmdReq { command: String, confirmed: Option<bool> }
+async fn api_cmd_run(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<RunCmdReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let paths = st.paths.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        system_cmds::run_command(&paths, &req.command, req.confirmed.unwrap_or(false))
+    }).await;
+    match res {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_open_folder(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<PathReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let p = PathBuf::from(&req.path);
+    if !p.exists() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Path does not exist." }))).into_response();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("explorer.exe").arg(&p).spawn();
+    }
+    Json(json!({ "ok": true })).into_response()
 }

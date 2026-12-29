@@ -14,7 +14,7 @@
         <img src="/logo.svg" width="36" height="36" alt="AgarClean emblem">
         <div>
           <div class="brand-name">Agar<span>Clean</span></div>
-          <div class="brand-sub" id="version-label">v0.1.0</div>
+          <div class="brand-sub" id="version-label">v0.2.0</div>
         </div>
       </div>
 
@@ -22,6 +22,10 @@
         <button class="nav-item active" data-view="overview" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           Overview
+        </button>
+        <button class="nav-item" data-view="diskmap" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v5M21 12h-5M12 16v5"/></svg>
+          Disk Map
         </button>
         <button class="nav-item" data-view="scanner" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 12l6-4"/><circle cx="12" cy="12" r="2"/></svg>
@@ -37,7 +41,7 @@
         </button>
         <button class="nav-item" data-view="backups" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          Backups &amp; Archives
+          Backups &amp; Compress
         </button>
         <button class="nav-item" data-view="vault" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
@@ -53,7 +57,7 @@
         </button>
         <button class="nav-item" data-view="doctor" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4l3-7 4 14 2-7h3"/></svg>
-          Shell Doctor &amp; MCP
+          Commands &amp; MCP
         </button>
       </nav>
 
@@ -70,8 +74,10 @@
           <p id="page-subtitle" class="subtitle">Live drive telemetry, safe reclaimable cache, and verified operations.</p>
         </div>
         <div class="topbar-actions">
+          <span class="status-pill" id="admin-status-pill" title="Current privilege level">Checking privilege...</span>
+          <button id="request-admin-btn" class="btn btn-warn btn-sm" type="button" hidden>Request Admin</button>
           <span class="status-pill" id="active-model-pill" title="Active AI provider and model">Loading provider...</span>
-          <button id="refresh-all-btn" class="btn btn-secondary btn-sm" type="button">Refresh Drives</button>
+          <button id="refresh-all-btn" class="btn btn-secondary btn-sm" type="button">Refresh</button>
         </div>
       </header>
 
@@ -87,6 +93,51 @@
         <h2 class="section-heading">Recent Audit Events</h2>
         <div class="panel">
           <div class="table-wrap" id="overview-audit"></div>
+        </div>
+      </section>
+
+      <!-- DISK MAP (Ubuntu Baobab-style Sunburst + Treemap) -->
+      <section class="view" id="view-diskmap">
+        <form class="panel control-bar" id="diskmap-form">
+          <div class="field grow">
+            <label for="dm-path">Drive or Folder Path</label>
+            <input id="dm-path" type="text" placeholder="e.g. E:\ or F:\PROJECTS" required>
+          </div>
+          <div class="field narrow">
+            <label for="dm-depth">Ring Depth</label>
+            <select id="dm-depth">
+              <option value="2">2 Levels</option>
+              <option value="3" selected>3 Levels</option>
+              <option value="4">4 Levels</option>
+            </select>
+          </div>
+          <div class="field narrow">
+            <label for="dm-style">View</label>
+            <select id="dm-style">
+              <option value="sunburst" selected>Sunburst</option>
+              <option value="treemap">Treemap</option>
+            </select>
+          </div>
+          <button class="btn btn-primary" type="submit" id="dm-submit">Map Usage</button>
+        </form>
+        <div class="prompt-chips" id="dm-drive-chips"></div>
+        <div id="dm-breadcrumbs" class="breadcrumb-bar" hidden></div>
+        <div class="diskmap-layout" id="dm-layout">
+          <div class="panel dm-canvas-panel">
+            <div id="dm-visual" class="dm-visual">
+              <div class="empty-state">Choose a drive chip or enter a folder path to render an interactive Baobab-style sunburst ring or treemap.</div>
+            </div>
+            <div id="dm-hover-bar" class="dm-hover-bar">Hover any ring wedge or tile to inspect path, size, and percentage. Click a folder to zoom in.</div>
+          </div>
+          <div class="panel dm-side-panel">
+            <div class="toolbar-row tight">
+              <strong id="dm-side-title">Contents</strong>
+              <button class="btn btn-ghost btn-sm" id="dm-up-btn" type="button" hidden>Up Level</button>
+            </div>
+            <div id="dm-list" class="dm-list">
+              <div class="empty-state small">No map loaded yet.</div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -145,12 +196,47 @@
         <div id="cleaner-output"></div>
       </section>
 
-      <!-- BACKUPS & ARCHIVES -->
+      <!-- BACKUPS & COMPRESSION -->
       <section class="view" id="view-backups">
+        <div class="panel mb">
+          <h2>Compression &amp; Extraction Studio</h2>
+          <p class="muted small">Pack folders or files into native Rust <code>.zip</code> or 7-Zip LZMA2 <code>.7z</code> (with optional AES-256 header encryption) and verify savings + SHA-256.</p>
+          <div class="split-two mt-sm">
+            <form id="compress-form" class="stack-form">
+              <div class="field"><label for="cmp-in">Input File or Folder</label><input id="cmp-in" required placeholder="e.g. D:\ProjectNotes"></div>
+              <div class="field"><label for="cmp-out">Output Archive Path</label><input id="cmp-out" required placeholder="e.g. F:\Archives\ProjectNotes.zip"></div>
+              <div class="row-2">
+                <div class="field">
+                  <label for="cmp-fmt">Format</label>
+                  <select id="cmp-fmt">
+                    <option value="zip" selected>ZIP (native Rust)</option>
+                    <option value="7z">7z (LZMA2 via 7-Zip)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cmp-level">Level: <span id="cmp-level-val">6</span></label>
+                  <input id="cmp-level" type="range" min="0" max="9" value="6">
+                </div>
+              </div>
+              <div class="field"><label for="cmp-pass">Optional Passphrase (uses 7-Zip encryption)</label><input id="cmp-pass" type="password" placeholder="Leave blank for unencrypted"></div>
+              <button class="btn btn-primary" type="submit" id="cmp-submit">Compress Now</button>
+              <div id="cmp-output"></div>
+            </form>
+
+            <form id="extract-form" class="stack-form">
+              <div class="field"><label for="ext-arch">Archive to Extract (.zip / .7z / .rar)</label><input id="ext-arch" required placeholder="e.g. F:\Archives\ProjectNotes.zip"></div>
+              <div class="field"><label for="ext-dest">Destination Folder</label><input id="ext-dest" required placeholder="e.g. F:\Restored\ProjectNotes"></div>
+              <div class="field"><label for="ext-pass">Optional Passphrase</label><input id="ext-pass" type="password" placeholder="If encrypted"></div>
+              <button class="btn btn-secondary" type="submit" id="ext-submit">Extract Archive</button>
+              <div id="extract-output"></div>
+            </form>
+          </div>
+        </div>
+
         <div class="split-two">
           <div class="panel">
             <h2>SHA-256 Verified Backup &amp; Organizer</h2>
-            <p class="muted small">Copies files into organized packs (PHOTO_VIDEO_PACK_BACKUPS, DOCS_PDF_PACK_BACKUPS, APKS_EXE_INSTALLERS, PRE_FORMAT_SAFE_BACKUP), verifies destination SHA-256, and writes BACKUP_MANIFEST.csv.</p>
+            <p class="muted small">Copies into organized packs (PHOTO_VIDEO_PACK_BACKUPS, DOCS_PDF_PACK_BACKUPS, APKS_EXE_INSTALLERS, PRE_FORMAT_SAFE_BACKUP), verifies destination SHA-256, and writes BACKUP_MANIFEST.csv.</p>
             <form id="backup-form" class="stack-form">
               <div class="field"><label for="bk-source">Source Path</label><input id="bk-source" required placeholder="e.g. C:\Users\You\Documents"></div>
               <div class="field"><label for="bk-dest">Backup Destination</label><input id="bk-dest" required placeholder="e.g. F:\MASTER_BACKUPS"></div>
@@ -164,7 +250,7 @@
 
           <div class="panel">
             <h2>Archive Inspector &amp; Magic-Byte Recovery</h2>
-            <p class="muted small">Inspect .zip or .7z contents before deciding whether to move zipped or extract, and recover extensionless media or PDFs by binary header.</p>
+            <p class="muted small">Peek inside .zip/.7z contents and recover extensionless media or PDFs by binary header bytes.</p>
             <form id="archive-form" class="stack-form">
               <div class="field"><label for="arch-path">Archive File (.zip / .7z)</label><input id="arch-path" placeholder="e.g. F:\Archives\backup.7z"></div>
               <button class="btn btn-secondary" type="submit">Inspect Archive</button>
@@ -233,16 +319,22 @@
               <option value="audit">Audit Only (read-only)</option>
               <option value="approve" selected>Approve Actions (safe)</option>
               <option value="safe_auto">Safe Auto-Clean (caches)</option>
+              <option value="yolo">YOLO Aggressive (full tool access)</option>
             </select>
           </div>
           <button class="btn btn-secondary" id="agent-refresh-models" type="button">Refresh Models</button>
+          <button class="btn btn-ghost" id="chat-clear-btn" type="button">Clear</button>
+        </div>
+
+        <div id="yolo-warning" class="warn-banner" hidden>
+          <strong>YOLO Aggressive mode enabled:</strong> the agent can clean safe caches, compress folders, and run low/medium maintenance commands directly. High-risk deletes and system modifications still require explicit confirmation.
         </div>
 
         <div class="prompt-chips">
-          <button class="chip" type="button" data-prompt="List my drives, identify what can be safely cleaned right now, and give me a prioritized plan.">Audit drives &amp; reclaim plan</button>
+          <button class="chip" type="button" data-prompt="List my drives, identify what can be safely cleaned right now, and give me a prioritized plan in a clean table.">Audit drives &amp; reclaim plan</button>
           <button class="chip" type="button" data-prompt="Check Windows Explorer health, startup entries, disconnected drives, and icon cache status.">Run Shell Doctor check</button>
+          <button class="chip" type="button" data-prompt="Build a disk usage map of E:\ and tell me what takes the most space and is safe to clean.">Map E: drive usage</button>
           <button class="chip" type="button" data-prompt="List all safe rebuildable caches with exact byte sizes and risk levels.">Inspect safe caches</button>
-          <button class="chip" type="button" data-prompt="Show my recent AgarClean audit log events and summarize what has been cleaned or verified.">Summarize audit logs</button>
         </div>
 
         <div class="panel chat-box" id="chat-messages">
@@ -251,7 +343,7 @@
 
         <form class="panel chat-input-row" id="chat-form">
           <label for="chat-prompt" class="sr-only">Message to AgarClean AI agent</label>
-          <input id="chat-prompt" type="text" placeholder="Ask AgarClean to scan a drive, find duplicates, check secrets, or plan a backup..." required>
+          <input id="chat-prompt" type="text" placeholder="Ask AgarClean to scan a drive, map usage, compress a folder, find duplicates, or plan a backup..." required>
           <button class="btn btn-primary" type="submit" id="chat-send">Send</button>
         </form>
       </section>
@@ -267,38 +359,57 @@
         </div>
       </section>
 
-      <!-- SHELL DOCTOR & MCP -->
+      <!-- COMMANDS, SHELL DOCTOR & MCP -->
       <section class="view" id="view-doctor">
+        <div class="panel mb">
+          <div class="toolbar-row">
+            <div>
+              <h2>System Commands Console</h2>
+              <div class="muted small">One-click maintenance commands with risk classification and explicit confirmation before medium/high-risk changes.</div>
+            </div>
+            <button class="btn btn-warn btn-sm" id="cmd-elevate-btn" type="button">Request Admin (UAC)</button>
+          </div>
+          <div class="cmd-grid" id="cmd-presets"></div>
+          <form class="control-bar mt" id="custom-cmd-form">
+            <div class="field grow">
+              <label for="custom-cmd-input">Custom PowerShell / Shell Command</label>
+              <input id="custom-cmd-input" class="mono" placeholder="e.g. Get-Volume | Format-Table -AutoSize" required>
+            </div>
+            <button class="btn btn-primary" type="submit">Run Command</button>
+          </form>
+          <div id="cmd-output" class="mt"></div>
+        </div>
+
         <div class="panel toolbar-row">
           <div>
             <strong>Windows Shell Doctor</strong>
             <div class="muted small">Inspects HKCU startups, Startup folder scripts, disconnected mapped drives, icon cache integrity, and shell overrides.</div>
           </div>
-          <button class="btn btn-primary btn-sm" id="doctor-run" type="button">Run Diagnostics</button>
+          <button class="btn btn-secondary btn-sm" id="doctor-run" type="button">Run Diagnostics</button>
         </div>
         <div id="doctor-output" class="mt"></div>
 
         <div class="split-two mt">
           <div class="panel">
             <h2>MCP Server Configuration</h2>
-            <p class="muted small">Paste into OpenCode, Claude Code, Antigravity, or Cursor MCP settings to give your AI agents direct access to AgarClean tools over stdio JSON-RPC 2.0.</p>
+            <p class="muted small">Paste into OpenCode, Claude Code, Antigravity, or Cursor MCP settings to expose AgarClean tools over stdio JSON-RPC 2.0.</p>
             <pre class="code-box" id="mcp-config-box"></pre>
             <button class="btn btn-secondary btn-sm mt-sm" id="copy-mcp-btn" type="button">Copy MCP JSON</button>
           </div>
           <div class="panel">
             <h2>CLI Quick Reference</h2>
-            <pre class="code-box" id="cli-ref-box">agarclean drives
+            <pre class="code-box">agarclean drives
+agarclean disk-map --path E:\ --max-depth 3
 agarclean scan --path D:\ --top 20
 agarclean dupes --path D:\Photos --min-mb 2
-agarclean clean                    # dry-run preview
-agarclean clean --apply            # clean safe caches
-agarclean backup --source D:\Docs --dest F:\BACKUP --apply
-agarclean secrets --path E:\PROJECTS\app --fail-on-hit
-agarclean vault pack -i .env -o env.agvault --passphrase "..."
+agarclean clean --apply
+agarclean compress -i D:\Notes -o Notes.zip --format zip -l 6
+agarclean compress -i D:\Keys -o Keys.7z --format 7z --passphrase "..."
+agarclean extract -i Notes.zip -d D:\Restored
+agarclean elevate --yolo
+agarclean cmd "ipconfig /flushdns" --confirm
 agarclean models --provider openrouter --refresh
-agarclean agent "Audit my drives and safe caches"
-agarclean mcp                      # stdio MCP server
-agarclean shell-doctor</pre>
+agarclean mcp</pre>
           </div>
         </div>
       </section>
@@ -308,8 +419,12 @@ agarclean shell-doctor</pre>
   <!-- Confirmation Modal -->
   <div class="modal-backdrop" id="confirm-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-      <h2 id="confirm-title">Confirm Action</h2>
+      <div class="modal-head">
+        <h2 id="confirm-title">Confirm Action</h2>
+        <span class="tag tag-danger" id="confirm-risk-tag" hidden>HIGH RISK</span>
+      </div>
       <p id="confirm-body"></p>
+      <pre class="code-box small" id="confirm-preview" hidden></pre>
       <div class="btn-group right mt">
         <button class="btn btn-secondary" id="confirm-cancel" type="button">Cancel</button>
         <button class="btn btn-danger" id="confirm-ok" type="button">Confirm</button>

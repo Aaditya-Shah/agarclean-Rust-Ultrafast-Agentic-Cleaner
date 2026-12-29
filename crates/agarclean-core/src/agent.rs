@@ -2,11 +2,13 @@ use crate::archives;
 use crate::audit;
 use crate::backup;
 use crate::cleaner;
+use crate::compression;
 use crate::duplicates;
 use crate::providers::{self, ProviderConfig};
 use crate::scanner;
 use crate::secrets;
 use crate::shell_doctor;
+use crate::system_cmds;
 use crate::AppPaths;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -156,6 +158,52 @@ pub fn openai_tool_specs() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "disk_map",
+                "description": "Build a hierarchical Ubuntu Baobab-style folder size map for a path or drive.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "max_depth": { "type": "integer", "description": "1-4, default 2" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "compress_path",
+                "description": "Compress a file or folder to .zip or .7z (only executes when safety_mode is yolo; otherwise plans safely).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "input": { "type": "string" },
+                        "output": { "type": "string" },
+                        "format": { "type": "string", "description": "zip or 7z" },
+                        "level": { "type": "integer", "description": "0-9" }
+                    },
+                    "required": ["input", "output"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_system_command",
+                "description": "Run a read-only or maintenance shell command. Destructive commands always require user confirmation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string" }
+                    },
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "recent_audit_logs",
                 "description": "Return recent AgarClean audit events.",
                 "parameters": { "type": "object", "properties": {} }
@@ -193,9 +241,49 @@ pub fn execute_tool(paths: &AppPaths, name: &str, args: &Value, safety_mode: &st
                 .map(|arr| arr.iter().filter_map(|i| i.as_str().map(String::from)).collect())
                 .unwrap_or_default();
             let req_dry = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
-            let effective_dry = if safety_mode == "safe_auto" { req_dry } else { true };
+            let effective_dry = if safety_mode == "safe_auto" || safety_mode == "yolo" {
+                req_dry
+            } else {
+                true
+            };
             let res = cleaner::clean_caches(paths, &ids, effective_dry);
             ("ok".into(), serde_json::to_value(res).unwrap_or(json!({})))
+        }
+        "disk_map" => {
+            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+            let tree = scanner::build_disk_map(&PathBuf::from(p), depth, 12);
+            ("ok".into(), serde_json::to_value(tree).unwrap_or(json!({})))
+        }
+        "compress_path" => {
+            let inp = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
+            let out = args.get("output").and_then(|v| v.as_str()).unwrap_or("");
+            let fmt = args.get("format").and_then(|v| v.as_str()).unwrap_or("zip");
+            let lvl = args.get("level").and_then(|v| v.as_u64()).unwrap_or(6) as u8;
+            if safety_mode != "yolo" {
+                return (
+                    "needs_approval".into(),
+                    json!({ "status": "requires_user_approval", "action": "compress_path", "input": inp, "output": out, "format": fmt, "level": lvl }),
+                );
+            }
+            match compression::compress_path(paths, &PathBuf::from(inp), &PathBuf::from(out), fmt, lvl, None) {
+                Ok(r) => ("ok".into(), serde_json::to_value(r).unwrap_or(json!({}))),
+                Err(e) => ("error".into(), json!({ "error": e.to_string() })),
+            }
+        }
+        "run_system_command" => {
+            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            let risk = system_cmds::classify_command_risk(cmd);
+            if risk == "high" || (risk == "medium" && safety_mode != "yolo") {
+                return (
+                    "needs_approval".into(),
+                    json!({ "status": "requires_user_confirmation", "risk": risk, "command": cmd, "message": "Use the System Commands tab to confirm and execute this command safely." }),
+                );
+            }
+            match system_cmds::run_command(paths, cmd, safety_mode == "yolo") {
+                Ok(r) => ("ok".into(), serde_json::to_value(r).unwrap_or(json!({}))),
+                Err(e) => ("error".into(), json!({ "error": e.to_string() })),
+            }
         }
         "scan_secrets" => {
             let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");

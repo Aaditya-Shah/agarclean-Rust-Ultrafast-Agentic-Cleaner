@@ -86,6 +86,41 @@ fn mcp_tools_list() -> Value {
             }
         },
         {
+            "name": "disk_map",
+            "description": "Build a hierarchical Ubuntu Baobab-style folder size map for a drive or directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "max_depth": { "type": "integer" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "compress_path",
+            "description": "Compress a file or folder into .zip or .7z (returns approval prompt unless yolo mode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string" },
+                    "output": { "type": "string" },
+                    "format": { "type": "string" },
+                    "level": { "type": "integer" }
+                },
+                "required": ["input", "output"]
+            }
+        },
+        {
+            "name": "run_system_command",
+            "description": "Execute a safe read-only system command (medium/high risk commands require explicit user confirmation).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "command": { "type": "string" } },
+                "required": ["command"]
+            }
+        },
+        {
             "name": "recent_audit_logs",
             "description": "Return recent AgarClean JSONL/CSV audit events.",
             "inputSchema": { "type": "object", "properties": {} }

@@ -3,6 +3,7 @@ pub mod archives;
 pub mod audit;
 pub mod backup;
 pub mod cleaner;
+pub mod compression;
 pub mod duplicates;
 pub mod github_kit;
 pub mod mcp;
@@ -10,6 +11,7 @@ pub mod providers;
 pub mod scanner;
 pub mod secrets;
 pub mod shell_doctor;
+pub mod system_cmds;
 
 use std::fs;
 use std::path::{Path, PathBuf};

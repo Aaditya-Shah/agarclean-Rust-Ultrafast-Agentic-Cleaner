@@ -63,6 +63,152 @@ pub struct ScanReport {
     pub empty_dirs: Vec<String>,
 }
 
+/// Hierarchical folder tree node for Ubuntu Baobab-style sunburst & treemap disk maps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskMapNode {
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    pub human: String,
+    pub files: u64,
+    pub percent_of_parent: f64,
+    pub is_dir: bool,
+    pub category: String,
+    pub children: Vec<DiskMapNode>,
+}
+
+/// Builds a fast hierarchical Disk Map tree up to `max_depth` levels, keeping the largest
+/// `max_children` entries per folder and folding tiny siblings into an `(other items)` node.
+pub fn build_disk_map(root: &Path, max_depth: usize, max_children: usize) -> DiskMapNode {
+    let depth_cap = max_depth.clamp(1, 5);
+    let children_cap = max_children.clamp(4, 24);
+    let mut node = build_map_recursive(root, 0, depth_cap, children_cap);
+    node.percent_of_parent = 100.0;
+    node
+}
+
+fn build_map_recursive(path: &Path, depth: usize, max_depth: usize, max_children: usize) -> DiskMapNode {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string_lossy().to_string());
+
+    let mut total_bytes = 0u64;
+    let mut total_files = 0u64;
+    let mut raw_children: Vec<DiskMapNode> = Vec::new();
+
+    if depth < max_depth {
+        if let Ok(rd) = fs::read_dir(path) {
+            for ent in rd.filter_map(Result::ok) {
+                let p = ent.path();
+                if is_reparse_or_symlink(&p) {
+                    continue;
+                }
+                let Ok(ft) = ent.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() {
+                    let child = build_map_recursive(&p, depth + 1, max_depth, max_children);
+                    total_bytes += child.bytes;
+                    total_files += child.files;
+                    if child.bytes > 0 {
+                        raw_children.push(child);
+                    }
+                } else if ft.is_file() {
+                    let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
+                    total_bytes += sz;
+                    total_files += 1;
+                    if sz > 0 {
+                        let fname = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        raw_children.push(DiskMapNode {
+                            name: fname,
+                            path: p.to_string_lossy().to_string(),
+                            bytes: sz,
+                            human: format_bytes(sz),
+                            files: 1,
+                            percent_of_parent: 0.0,
+                            is_dir: false,
+                            category: classify_path(&p).to_string(),
+                            children: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    } else {
+        // Leaf directory at depth cap: sum quickly via WalkDir
+        for ent in WalkDir::new(path)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !is_reparse_or_symlink(e.path()))
+            .filter_map(Result::ok)
+        {
+            if ent.file_type().is_file() {
+                if let Ok(m) = ent.metadata() {
+                    total_bytes += m.len();
+                    total_files += 1;
+                }
+            }
+        }
+    }
+
+    raw_children.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+
+    let mut kept: Vec<DiskMapNode> = Vec::new();
+    let mut other_bytes = 0u64;
+    let mut other_files = 0u64;
+
+    for (idx, mut c) in raw_children.into_iter().enumerate() {
+        let pct = if total_bytes > 0 {
+            ((c.bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        if idx < max_children && pct >= 0.4 {
+            c.percent_of_parent = pct;
+            kept.push(c);
+        } else {
+            other_bytes += c.bytes;
+            other_files += c.files;
+        }
+    }
+
+    if other_bytes > 0 {
+        let pct = if total_bytes > 0 {
+            ((other_bytes as f64 / total_bytes as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        kept.push(DiskMapNode {
+            name: "(other items)".to_string(),
+            path: path.to_string_lossy().to_string(),
+            bytes: other_bytes,
+            human: format_bytes(other_bytes),
+            files: other_files,
+            percent_of_parent: pct,
+            is_dir: false,
+            category: "other".to_string(),
+            children: Vec::new(),
+        });
+    }
+
+    DiskMapNode {
+        name,
+        path: path.to_string_lossy().to_string(),
+        bytes: total_bytes,
+        human: format_bytes(total_bytes),
+        files: total_files,
+        percent_of_parent: 0.0,
+        is_dir: true,
+        category: classify_path(path).to_string(),
+        children: kept,
+    }
+}
+
 pub fn list_drives() -> Vec<DriveInfo> {
     let disks = Disks::new_with_refreshed_list();
     let mut out = Vec::new();
