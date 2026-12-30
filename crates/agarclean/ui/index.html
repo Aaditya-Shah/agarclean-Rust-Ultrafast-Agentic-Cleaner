@@ -19,6 +19,7 @@
       </div>
 
       <nav class="nav-list">
+        <div class="nav-group-label">Storage</div>
         <button class="nav-item active" data-view="overview" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
           Overview
@@ -39,6 +40,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
           Safe Cleaner
         </button>
+        <div class="nav-group-label">Backup &amp; Security</div>
         <button class="nav-item" data-view="backups" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
           Backups &amp; Compress
@@ -47,6 +49,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
           Secrets &amp; Vault
         </button>
+        <div class="nav-group-label">Intelligence &amp; System</div>
         <button class="nav-item" data-view="agent" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           AI Agent
@@ -62,6 +65,10 @@
       </nav>
 
       <div class="sidebar-footer">
+        <div class="sidebar-status">
+          <span class="status-dot" id="sidebar-priv-dot"></span>
+          <span id="sidebar-priv-text">Standard session</span>
+        </div>
         <button id="theme-toggle" class="btn btn-ghost btn-sm" type="button" aria-label="Toggle color theme">Switch Theme</button>
         <div class="config-path" id="config-home-label" title="AgarClean storage directory"></div>
       </div>
@@ -338,7 +345,11 @@
         </div>
 
         <div class="panel chat-box" id="chat-messages">
-          <div class="empty-state">Select a provider, save your API key under Providers &amp; Keys (or run Ollama locally), and ask AgarClean to audit your machine using real Rust tools.</div>
+          <div class="chat-welcome">
+            <img src="/logo.svg" width="44" height="44" alt="AgarClean emblem">
+            <h3>Agentic Storage Assistant</h3>
+            <p>Ask AgarClean to map disk usage, verify SHA-256 duplicates, inspect safe caches, check Explorer health, or plan zero-loss backups using real Rust tools.</p>
+          </div>
         </div>
 
         <form class="panel chat-input-row" id="chat-form">

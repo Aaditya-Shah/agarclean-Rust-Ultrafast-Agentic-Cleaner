@@ -234,12 +234,39 @@
       ap.textContent = state.elevated ? "Admin Elevated" : "Standard Mode";
       ap.className = `status-pill ${state.elevated ? "elevated" : "standard"}`;
       $("#request-admin-btn").hidden = state.elevated;
+      const dot = $("#sidebar-priv-dot");
+      if (dot) dot.classList.toggle("admin", state.elevated);
+      const spt = $("#sidebar-priv-text");
+      if (spt) spt.textContent = state.elevated ? "Admin elevated" : "Standard session";
 
       renderOverview(data);
       renderDriveChips();
       updateActiveModelPill();
       renderMcpConfig(data.exe_path);
       populateAgentProviderSelect();
+      const qTheme = params.get("theme");
+      if (qTheme === "light" || qTheme === "dark") document.documentElement.setAttribute("data-theme", qTheme);
+      const qView = params.get("view");
+      if (qView && VIEW_META[qView]) switchView(qView);
+      const qMap = params.get("map");
+      if (qView === "diskmap" && qMap) {
+        const qStyle = params.get("style");
+        if (qStyle === "treemap" || qStyle === "sunburst") { state.dmStyle = qStyle; $("#dm-style").value = qStyle; }
+        $("#dm-path").value = qMap;
+        loadDiskMap(qMap);
+      }
+      if (params.get("demo") === "chat" && state.chatHistory.length === 0) {
+        appendChatMsg("user", "Audit my drives and show what I can safely clean");
+        appendChatMsg(
+          "assistant",
+          "## Storage Audit Summary\n\nAll **4 NTFS drives** scanned cleanly via `agarclean-core`. Here is the exact reclaimable breakdown:\n\n| Target | Size | Risk | Action |\n|---|---|---|---|\n| `E:\\PROJECTS\\build` | **745.04 MB** | Low | Rebuildable Rust artifacts |\n| Browser disk cache | **312.40 MB** | Low | Safe cache purge (logins untouched) |\n| User Temp folder | **188.15 MB** | Low | Skips locked files automatically |\n\n> **Safety note:** Protected OS folders and `MASTER_BACKUPS` are guarded by default.\n\n```powershell\nagarclean clean --apply\n```",
+          [
+            { tool: "list_drives", args: {}, status: "ok", summary: "4 NTFS drives returned (C:, D:, E:, F:)" },
+            { tool: "list_safe_caches", args: {}, status: "ok", summary: "Checked rebuildable caches with exact byte totals" }
+          ],
+          "openrouter / claude-sonnet-4"
+        );
+      }
     } catch (e) {
       $("#drives-grid").innerHTML = `<div class="error-box">Could not load system state: ${esc(e.message)}</div>`;
     }
@@ -287,27 +314,76 @@
     }));
   }
 
+  function gaugeSvg(pct, color) {
+    const r = 28, c = 2 * Math.PI * r;
+    const clamped = Math.max(0, Math.min(100, pct));
+    const offset = c * (1 - clamped / 100);
+    return `<svg class="drive-gauge" viewBox="0 0 70 70" aria-hidden="true">
+      <circle cx="35" cy="35" r="${r}" fill="none" stroke="var(--bg)" stroke-width="7"/>
+      <circle cx="35" cy="35" r="${r}" fill="none" stroke="${color}" stroke-width="7" stroke-linecap="round"
+        stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" transform="rotate(-90 35 35)"/>
+      <text x="35" y="39" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="800">${Math.round(clamped)}%</text>
+    </svg>`;
+  }
+
   function renderOverview(data) {
     const drives = data.drives || [];
     const totalFree = drives.reduce((s, d) => s + d.available_bytes, 0);
     const totalCap = drives.reduce((s, d) => s + d.total_bytes, 0);
-    $("#overview-summary").innerHTML = `
-      <div class="metric-card"><div class="metric-label">Detected Drives</div><div class="metric-value">${drives.length}</div></div>
-      <div class="metric-card"><div class="metric-label">Total Free Space</div><div class="metric-value accent">${fmtBytes(totalFree)}</div></div>
-      <div class="metric-card"><div class="metric-label">Total Capacity</div><div class="metric-value">${fmtBytes(totalCap)}</div></div>
-      <div class="metric-card"><div class="metric-label">Reclaimable Safe Cache</div><div class="metric-value">${esc(data.reclaimable_cache_human)}</div></div>
+    const totalUsed = Math.max(0, totalCap - totalFree);
+    const poolSegs = drives.map((d, i) => {
+      const w = totalCap > 0 ? Math.max(1.5, (d.used_bytes / totalCap) * 100) : 0;
+      const col = RING_PALETTE[i % RING_PALETTE.length];
+      return `<div class="pool-seg" style="width:${w.toFixed(2)}%;background:${col}" title="${esc(d.mount_point)}: ${esc(d.used_human)} used"></div>`;
+    }).join("");
+    const legend = drives.map((d, i) =>
+      `<span class="legend-item"><span class="legend-dot" style="background:${RING_PALETTE[i % RING_PALETTE.length]}"></span>${esc(d.mount_point)} ${esc(d.used_human)}</span>`
+    ).join("");
+
+    $("#overview-summary").outerHTML = `
+      <div id="overview-summary" class="pool-hero">
+        <div class="pool-top">
+          <div>
+            <div class="pool-kicker">Unified Storage Pool</div>
+            <div class="pool-big">${fmtBytes(totalFree)}<span>free of ${fmtBytes(totalCap)}</span></div>
+          </div>
+          <div class="pool-stats">
+            <div class="pool-stat"><span class="pool-stat-label">Used Space</span><span class="pool-stat-val">${fmtBytes(totalUsed)}</span></div>
+            <div class="pool-stat"><span class="pool-stat-label">Drives</span><span class="pool-stat-val">${drives.length}</span></div>
+            <div class="pool-stat"><span class="pool-stat-label">Safe Cache</span><span class="pool-stat-val accent">${esc(data.reclaimable_cache_human)}</span></div>
+          </div>
+        </div>
+        <div class="pool-bar" role="img" aria-label="Used space distribution across drives">${poolSegs}</div>
+        <div class="toolbar-row tight">
+          <div class="pool-legend">${legend}</div>
+          <div class="btn-group">
+            <button class="btn btn-primary btn-sm" type="button" id="hero-open-map">Open Disk Map</button>
+            <button class="btn btn-secondary btn-sm" type="button" id="hero-open-cleaner">Safe Cleaner</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="hero-open-agent">AI Agent</button>
+          </div>
+        </div>
+      </div>
     `;
+    const hm = $("#hero-open-map"); if (hm) hm.onclick = () => { const f = drives[0]; if (f) { $("#dm-path").value = f.mount_point; switchView("diskmap"); loadDiskMap(f.mount_point); } else switchView("diskmap"); };
+    const hc = $("#hero-open-cleaner"); if (hc) hc.onclick = () => switchView("cleaner");
+    const ha = $("#hero-open-agent"); if (ha) ha.onclick = () => switchView("agent");
 
     $("#drives-grid").innerHTML = drives.length ? drives.map((d) => {
-      const cls = d.used_percent >= 88 ? "danger" : d.used_percent >= 72 ? "warn" : "";
+      const col = d.used_percent >= 88 ? "var(--danger)" : d.used_percent >= 72 ? "var(--warn)" : "var(--accent)";
       return `
         <div class="drive-card">
-          <div class="drive-top">
-            <div><span class="drive-mount">${esc(d.mount_point)}</span> <span class="muted small">${esc(d.name || "Local Disk")}</span></div>
-            <span class="drive-fs">${esc(d.file_system)}</span>
+          <div class="drive-card-body">
+            ${gaugeSvg(d.used_percent, col)}
+            <div class="drive-info">
+              <div class="drive-mount-row">
+                <span class="drive-mount">${esc(d.mount_point)}</span>
+                <span class="drive-fs">${esc(d.file_system)}</span>
+              </div>
+              <div class="drive-name">${esc(d.name || "Local Disk")}</div>
+              <div class="drive-free">${esc(d.available_human)} free</div>
+              <div class="drive-cap">${esc(d.used_human)} used of ${esc(d.total_human)}</div>
+            </div>
           </div>
-          <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.min(100, d.used_percent)}%"></div></div>
-          <div class="drive-meta"><span>${esc(d.available_human)} free</span><span>${esc(d.used_human)} / ${esc(d.total_human)} (${d.used_percent}%)</span></div>
           <div class="btn-group">
             <button class="btn btn-primary btn-sm" type="button" data-quick-map="${esc(d.mount_point)}">Disk Map</button>
             <button class="btn btn-secondary btn-sm" type="button" data-quick-scan="${esc(d.mount_point)}">Scan</button>
@@ -339,7 +415,7 @@
         <tbody>
           ${audits.map((e) => `
             <tr>
-              <td class="mono">${esc(String(e.timestamp).slice(0, 19).replace("T", " "))}</td>
+              <td class="mono nowrap">${esc(String(e.timestamp).slice(0, 19).replace("T", " "))}</td>
               <td><span class="tag tag-muted">${esc(e.action)}</span></td>
               <td><span class="tag ${e.status === "ok" ? "tag-ok" : "tag-danger"}">${esc(e.status)}</span></td>
               <td class="mono">${esc(e.target)}</td>
@@ -464,7 +540,7 @@
   function renderSunburst(root) {
     const cx = 240, cy = 240, baseR = 64, ringW = 46;
     const slices = [];
-    const walk = (n, depth, a0, a1, colorBase) => {
+    const walk = (n, depth, a0, a1, colorIdx) => {
       const children = n.children || [];
       if (!children.length || depth > 3) return;
       const total = children.reduce((s, c) => s + c.bytes, 0) || 1;
@@ -472,14 +548,15 @@
       children.forEach((c, idx) => {
         const span = ((c.bytes / total) * (a1 - a0));
         if (span < 0.015) { cur += span; return; }
-        const col = depth === 0 ? RING_PALETTE[idx % RING_PALETTE.length] : colorBase;
-        const opacity = Math.max(0.45, 1 - depth * 0.16);
+        const ci = depth === 0 ? idx : (colorIdx + idx + depth) % RING_PALETTE.length;
+        const col = RING_PALETTE[ci % RING_PALETTE.length];
+        const opacity = Math.max(0.55, 0.96 - depth * 0.12);
         slices.push({ node: c, d: depth, a0: cur, a1: cur + span, col, opacity });
-        walk(c, depth + 1, cur, cur + span, col);
+        walk(c, depth + 1, cur, cur + span, ci);
         cur += span;
       });
     };
-    walk(root, 0, -Math.PI / 2, Math.PI * 1.5, "#10b981");
+    walk(root, 0, -Math.PI / 2, Math.PI * 1.5, 0);
 
     const paths = slices.map((s, i) => {
       const r1 = baseR + s.d * ringW;
@@ -930,14 +1007,14 @@
 
   function appendChatMsg(role, text, traces = [], modelLabel = "") {
     const box = $("#chat-messages");
-    const empty = box.querySelector(".empty-state");
+    const empty = box.querySelector(".empty-state, .chat-welcome");
     if (empty) empty.remove();
     const div = document.createElement("div");
     div.className = `msg ${role}`;
 
     const meta = document.createElement("div");
     meta.className = "msg-meta";
-    meta.innerHTML = `<span>${role === "user" ? "You" : `AgarClean${modelLabel ? ` · ${esc(modelLabel)}` : ""}`}</span>`;
+    meta.innerHTML = `<span class="msg-author"><span class="msg-avatar">${role === "user" ? "U" : "AC"}</span><span>${role === "user" ? "You" : `AgarClean${modelLabel ? ` · ${esc(modelLabel)}` : ""}`}</span></span>`;
     if (role === "assistant") {
       const cp = document.createElement("button");
       cp.type = "button"; cp.className = "msg-copy"; cp.textContent = "Copy";
