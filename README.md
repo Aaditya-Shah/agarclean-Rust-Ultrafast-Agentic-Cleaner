@@ -5,7 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10B981.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/rust-2021_edition-0E141B.svg" alt="Rust 2021">
-  <img src="https://img.shields.io/badge/version-v0.2.1-10B981.svg" alt="Version v0.2.1">
+  <img src="https://img.shields.io/badge/version-v0.3.0-10B981.svg" alt="Version v0.3.0">
   <img src="https://img.shields.io/badge/MCP-stdio_JSON--RPC_2.0-10B981.svg" alt="MCP Ready">
 </p>
 
@@ -39,6 +39,9 @@ Left: XSS-safe rendered GFM tables, headings, inline code chips, fenced code blo
 
 ## What AgarClean Includes
 
+- **Auto Pilot & Self-Discovery (`discover` / `/api/autopilot`)**: Automatically finds `Desktop`, `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, drives, project roots, safe caches, shell issues, and compressible folders in one click — no manual path pasting required.
+- **Drag & Drop + Native OS Browse Picker**: Drop any file or folder anywhere on the AgarClean window to automatically locate it and open a 1-click action menu (`Auto Zip`, `Disk Map`, `Find Duplicates`, `Scan for Secrets`, `Inspect Archive`, `Ask AI Agent`), or click `Browse` next to path inputs.
+- **Smart Auto-Zipper (`auto-zip`)**: Auto-picks the best format (`.7z` LZMA2 if 7-Zip is available, otherwise native Rust `.zip`), skips wasting CPU on already-compressed media, writes timestamped archives, verifies SHA-256, and optionally recycles originals after verification.
 - **Desktop Studio UI (`agarclean` / `agarclean gui`)**: Single-binary embedded `axum` local app with layered obsidian dark mode and full light mode parity, radial drive gauges, interactive Baobab-style Disk Map, Compression studio, Markdown AI chat, and zero external CDN dependencies.
 - **Ubuntu Baobab-Style Disk Map (`disk-map`)**: Fast hierarchical folder size mapper rendered as a colorful multi-ring sunburst or treemap with breadcrumbs and synced folder actions.
 - **Zero-Trust 3-Stage Duplicate Finder (`dupes`)**: Exact byte size, parallel 64 KB BLAKE3 partial hash (`rayon`), and full SHA-256 verification before flagging any duplicate. Smart keeper ranking, Recycle Bin deletion by default, protected-path guard.

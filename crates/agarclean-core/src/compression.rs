@@ -307,6 +307,183 @@ pub fn extract_archive(
     })
 }
 
+/// A folder discovered as a good candidate for auto-compression.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompressCandidate {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+    pub human: String,
+    pub files: usize,
+    pub already_compressed_pct: f64,
+    pub recommended_format: String,
+    pub recommended_level: u8,
+    pub reason: String,
+}
+
+/// Inspects direct child folders in `root` (or common user folders) and flags worthwhile compression targets.
+pub fn find_compress_candidates(roots: &[PathBuf], min_bytes: u64, limit: usize) -> Vec<CompressCandidate> {
+    let has_7z = find_7z().is_some();
+    let mut found = Vec::new();
+    let compressed_exts = ["zip", "7z", "rar", "gz", "mp4", "mkv", "mov", "avi", "jpg", "jpeg", "png", "webp", "mp3"];
+
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(root) else { continue };
+        for ent in rd.filter_map(Result::ok) {
+            let p = ent.path();
+            if !p.is_dir() || is_reparse_or_symlink(&p) {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().to_string();
+            let low = name.to_lowercase();
+            if matches!(low.as_str(), ".git" | "node_modules" | "target" | "windows" | "program files" | "system volume information" | "$recycle.bin") {
+                continue;
+            }
+            let mut total_b = 0u64;
+            let mut comp_b = 0u64;
+            let mut count = 0usize;
+            for w in WalkDir::new(&p)
+                .max_depth(4)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| e.depth() == 0 || !is_reparse_or_symlink(e.path()))
+                .filter_map(Result::ok)
+            {
+                if count > 4000 { break; }
+                if !w.file_type().is_file() { continue; }
+                let sz = w.metadata().map(|m| m.len()).unwrap_or(0);
+                total_b += sz;
+                count += 1;
+                let ext = w.path().extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                if compressed_exts.contains(&ext.as_str()) {
+                    comp_b += sz;
+                }
+            }
+            if total_b < min_bytes || count == 0 {
+                continue;
+            }
+            let comp_pct = ((comp_b as f64 / total_b as f64) * 1000.0).round() / 10.0;
+            let (fmt, lvl, reason) = if comp_pct >= 80.0 {
+                ("zip".to_string(), 1u8, format!("Mostly media/compressed ({:.0}%). Fast store-level archive.", comp_pct))
+            } else if has_7z {
+                ("7z".to_string(), 5u8, format!("High compression potential ({:.0}% raw/docs/code).", 100.0 - comp_pct))
+            } else {
+                ("zip".to_string(), 6u8, format!("Compressible folder ({:.0}% raw/docs/code).", 100.0 - comp_pct))
+            };
+            found.push(CompressCandidate {
+                path: p.to_string_lossy().to_string(),
+                name,
+                bytes: total_b,
+                human: format_bytes(total_b),
+                files: count,
+                already_compressed_pct: comp_pct,
+                recommended_format: fmt,
+                recommended_level: lvl,
+                reason,
+            });
+        }
+    }
+
+    found.sort_by(|a, b| {
+        let score_a = (a.bytes as f64) * (1.0 - a.already_compressed_pct / 120.0);
+        let score_b = (b.bytes as f64) * (1.0 - b.already_compressed_pct / 120.0);
+        score_b.partial_cmp(&score_a).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    found.truncate(limit);
+    found
+}
+
+/// Auto-zipper: chooses the optimal format (`7z` if installed & beneficial, else native `zip`),
+/// optimal compression level (skips wasting CPU on mostly-media folders), safe timestamped output
+/// path right beside the source (or inside `output_dir`), verifies non-empty archive + SHA-256,
+/// and optionally recycles the original only after verification succeeds.
+pub fn auto_compress_smart(
+    paths_cfg: &AppPaths,
+    input: &Path,
+    output_dir: Option<&Path>,
+    recycle_original: bool,
+) -> anyhow::Result<(CompressionResult, bool)> {
+    if !input.exists() {
+        anyhow::bail!("Input path not found: {}", input.display());
+    }
+    let stem = input
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "archive".into());
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let compressed_exts = ["zip", "7z", "rar", "gz", "mp4", "mkv", "mov", "avi", "jpg", "jpeg", "png", "webp", "mp3"];
+
+    let mut total_b = 0u64;
+    let mut comp_b = 0u64;
+    if input.is_file() {
+        let sz = fs::metadata(input).map(|m| m.len()).unwrap_or(0);
+        total_b = sz;
+        let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if compressed_exts.contains(&ext.as_str()) { comp_b = sz; }
+    } else {
+        for w in WalkDir::new(input)
+            .max_depth(4)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !is_reparse_or_symlink(e.path()))
+            .filter_map(Result::ok)
+        {
+            if !w.file_type().is_file() { continue; }
+            let sz = w.metadata().map(|m| m.len()).unwrap_or(0);
+            total_b += sz;
+            let ext = w.path().extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if compressed_exts.contains(&ext.as_str()) { comp_b += sz; }
+        }
+    }
+
+    let already_ratio = if total_b > 0 { comp_b as f64 / total_b as f64 } else { 0.0 };
+    let has_7z = find_7z().is_some();
+    let (fmt, level) = if already_ratio >= 0.85 {
+        ("zip", 1u8)
+    } else if has_7z {
+        ("7z", 5u8)
+    } else {
+        ("zip", 6u8)
+    };
+
+    let parent = match output_dir {
+        Some(d) => d.to_path_buf(),
+        None => input
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths_cfg.home.join("archives")),
+    };
+    fs::create_dir_all(&parent)?;
+    let out_file = parent.join(format!("{}_{}.{}", stem, stamp, fmt));
+
+    let res = compress_path(paths_cfg, input, &out_file, fmt, level, None)?;
+
+    let mut recycled = false;
+    if recycle_original && res.compressed_bytes > 0 && !res.sha256.is_empty() && !crate::is_protected_path(input) {
+        if trash::delete(input).is_ok() {
+            recycled = true;
+            let _ = audit::record(
+                paths_cfg,
+                &AuditEvent::new(
+                    "auto_zip_recycle",
+                    "ok",
+                    input.to_string_lossy().to_string(),
+                    Some(res.output.clone()),
+                    res.original_bytes,
+                    Some(res.sha256.clone()),
+                    "Auto-compressed and recycled original",
+                ),
+            );
+        }
+    }
+
+    Ok((res, recycled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

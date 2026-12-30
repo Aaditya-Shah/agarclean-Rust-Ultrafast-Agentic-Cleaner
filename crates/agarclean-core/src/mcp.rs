@@ -6,6 +6,23 @@ use std::io::{self, BufRead, Write};
 fn mcp_tools_list() -> Value {
     json!([
         {
+            "name": "discover_folders",
+            "description": "Self-discover user folders (Desktop, Downloads, Documents, Pictures, Videos, Music), drives, and project roots automatically.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "auto_compress",
+            "description": "Smart auto-zipper choosing optimal format (.7z or .zip), level, and safe output path automatically.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "recycle_original": { "type": "boolean" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
             "name": "list_drives",
             "description": "List all local drives with total, used, and available space.",
             "inputSchema": { "type": "object", "properties": {} }

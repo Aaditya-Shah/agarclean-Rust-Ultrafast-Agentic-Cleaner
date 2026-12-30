@@ -259,3 +259,25 @@ pub fn run_command(paths_cfg: &AppPaths, command: &str, confirmed: bool) -> anyh
         elapsed_ms: start.elapsed().as_millis(),
     })
 }
+
+/// Opens a native OS folder or file picker dialog so users never have to paste paths manually.
+pub fn pick_native_path(mode: &str) -> anyhow::Result<Option<String>> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = if mode == "file" {
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = 'Select a file'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"
+        } else {
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select a folder'; $d.ShowNewFolderButton = $true; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
+        };
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()?;
+        let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if val.is_empty() { Ok(None) } else { Ok(Some(val)) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = mode;
+        Ok(None)
+    }
+}

@@ -209,6 +209,147 @@ fn build_map_recursive(path: &Path, depth: usize, max_depth: usize, max_children
     }
 }
 
+/// Automatically discovered user/project folder for zero-typing navigation and Autopilot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartTarget {
+    pub label: String,
+    pub path: String,
+    pub kind: String, // "user" | "drive" | "projects" | "archives"
+    pub exists: bool,
+    pub quick_bytes: u64,
+    pub quick_human: String,
+    pub file_count: u64,
+}
+
+/// Self-discovers common user folders, drives, and project roots so users never have to paste paths.
+pub fn discover_smart_targets() -> Vec<SmartTarget> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut push_target = |label: &str, p: std::path::PathBuf, kind: &str, shallow: bool| {
+        let key = p.to_string_lossy().to_lowercase();
+        if !p.exists() || !seen.insert(key) {
+            return;
+        }
+        let (bytes, files) = if shallow {
+            quick_folder_estimate(&p, 2, 1500)
+        } else {
+            (0, 0)
+        };
+        out.push(SmartTarget {
+            label: label.to_string(),
+            path: p.to_string_lossy().to_string(),
+            kind: kind.to_string(),
+            exists: true,
+            quick_bytes: bytes,
+            quick_human: if shallow { format_bytes(bytes) } else { "Drive".to_string() },
+            file_count: files,
+        });
+    };
+
+    if let Some(d) = dirs::desktop_dir() { push_target("Desktop", d, "user", true); }
+    if let Some(d) = dirs::download_dir() { push_target("Downloads", d, "user", true); }
+    if let Some(d) = dirs::document_dir() { push_target("Documents", d, "user", true); }
+    if let Some(d) = dirs::picture_dir() { push_target("Pictures", d, "user", true); }
+    if let Some(d) = dirs::video_dir() { push_target("Videos", d, "user", true); }
+    if let Some(d) = dirs::audio_dir() { push_target("Music", d, "user", true); }
+
+    for d in list_drives() {
+        let mp = std::path::PathBuf::from(&d.mount_point);
+        for candidate in ["PROJECTS", "Projects", "Project", "Code", "Work", "Dev"] {
+            let sub = mp.join(candidate);
+            if sub.is_dir() {
+                push_target(&format!("{} ({})", candidate, d.mount_point.trim_end_matches('\\')), sub, "projects", true);
+            }
+        }
+        push_target(&format!("Drive {}", d.mount_point.trim_end_matches('\\')), mp, "drive", false);
+    }
+
+    out
+}
+
+fn quick_folder_estimate(root: &Path, max_depth: usize, max_files: u64) -> (u64, u64) {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    for ent in WalkDir::new(root)
+        .max_depth(max_depth)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_reparse_or_symlink(e.path()))
+        .filter_map(Result::ok)
+    {
+        if files >= max_files {
+            break;
+        }
+        if ent.file_type().is_file() {
+            bytes += ent.metadata().map(|m| m.len()).unwrap_or(0);
+            files += 1;
+        }
+    }
+    (bytes, files)
+}
+
+/// Attempts to locate real disk path(s) matching a dropped filename + approximate byte size.
+pub fn resolve_by_name_and_size(file_name: &str, approx_size: Option<u64>, limit: usize) -> Vec<String> {
+    let target = file_name.trim().to_lowercase();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    let mut roots = Vec::new();
+    if let Some(d) = dirs::desktop_dir() { roots.push(d); }
+    if let Some(d) = dirs::download_dir() { roots.push(d); }
+    if let Some(d) = dirs::document_dir() { roots.push(d); }
+    if let Some(d) = dirs::picture_dir() { roots.push(d); }
+    if let Some(d) = dirs::video_dir() { roots.push(d); }
+    if let Some(d) = dirs::audio_dir() { roots.push(d); }
+    for d in list_drives() {
+        let mp = std::path::PathBuf::from(&d.mount_point);
+        if mp.exists() {
+            for sub in ["PROJECTS", "Projects", "Project", "MASTER_BACKUPS"] {
+                let p = mp.join(sub);
+                if p.exists() { roots.push(p); }
+            }
+            roots.push(mp);
+        }
+    }
+
+    let mut matches = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for root in roots {
+        if matches.len() >= limit {
+            break;
+        }
+        for ent in WalkDir::new(&root)
+            .max_depth(3)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !is_reparse_or_symlink(e.path()))
+            .filter_map(Result::ok)
+        {
+            if matches.len() >= limit {
+                break;
+            }
+            let ename = ent.file_name().to_string_lossy().to_lowercase();
+            if ename != target {
+                continue;
+            }
+            if let Some(sz) = approx_size {
+                if ent.file_type().is_file() {
+                    let real_sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
+                    if real_sz != sz {
+                        continue;
+                    }
+                }
+            }
+            let full = ent.path().to_string_lossy().to_string();
+            if seen.insert(full.to_lowercase()) {
+                matches.push(full);
+            }
+        }
+    }
+    matches
+}
+
 pub fn list_drives() -> Vec<DriveInfo> {
     let disks = Disks::new_with_refreshed_list();
     let mut out = Vec::new();

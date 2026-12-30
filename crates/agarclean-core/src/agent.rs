@@ -38,16 +38,39 @@ pub struct AgentReply {
     pub tool_traces: Vec<ToolCallTrace>,
 }
 
-const SYSTEM_PROMPT: &str = r#"You are AgarClean, an expert Rust storage hygiene and backup verification assistant.
-You help users audit drives, locate wasted space, verify exact SHA-256 duplicates, inspect archives, detect secrets before GitHub pushes, check Windows startup/Explorer health, and plan zero-loss backups.
-Rules:
-1. Prefer real tool calls over guessing. Always report exact measured numbers from tool output.
-2. Never suggest deleting backup folders, OS directories, or unverified files.
-3. For destructive deletes, explain what will be recycled and confirm safety mode first.
-4. Keep responses concise, structured, and actionable."#;
+const SYSTEM_PROMPT: &str = r#"You are AgarClean, an autonomous Rust storage purifier, auto-compressor, and backup verification assistant.
+You MUST be proactive and do the research yourself instead of asking the user to copy-paste paths:
+1. When the user mentions "my files", "downloads", "projects", "drives", or asks what to clean/zip/backup, immediately call `discover_folders` and/or `list_drives` + `list_safe_caches` yourself.
+2. Prefer real tool calls over guessing. Always report exact measured numbers from tool output in clean Markdown tables.
+3. For auto-compression requests ("zip this", "auto compress"), call `auto_compress` which smart-picks optimal format (.7z or .zip), level, and timestamped output path automatically.
+4. Never suggest deleting backup folders, OS directories, or unverified files.
+5. Keep responses crisp, structured, and easy for non-technical users to act on."#;
 
 pub fn openai_tool_specs() -> Value {
     json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "discover_folders",
+                "description": "Self-discover user folders (Desktop, Downloads, Documents, Pictures, Videos, Music), drives, and project roots automatically without asking the user for paths.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "auto_compress",
+                "description": "Smart auto-zipper: automatically chooses optimal format (.7z or .zip), level, and safe timestamped output path. Executes automatically in safe_auto or yolo mode.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "File or folder path to auto-compress" },
+                        "recycle_original": { "type": "boolean", "description": "Optional: recycle original after verified archive" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
         {
             "type": "function",
             "function": {
@@ -214,6 +237,26 @@ pub fn openai_tool_specs() -> Value {
 
 pub fn execute_tool(paths: &AppPaths, name: &str, args: &Value, safety_mode: &str) -> (String, Value) {
     match name {
+        "discover_folders" => {
+            let t = scanner::discover_smart_targets();
+            ("ok".into(), serde_json::to_value(t).unwrap_or(json!([])))
+        }
+        "auto_compress" => {
+            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let rec = args.get("recycle_original").and_then(|v| v.as_bool()).unwrap_or(false);
+            if safety_mode != "yolo" && safety_mode != "safe_auto" {
+                return (
+                    "needs_approval".into(),
+                    json!({ "status": "requires_user_approval", "action": "auto_compress", "path": p, "recycle_original": rec }),
+                );
+            }
+            // Never auto-recycle originals unless explicitly yolo mode
+            let safe_rec = rec && safety_mode == "yolo";
+            match compression::auto_compress_smart(paths, &PathBuf::from(p), None, safe_rec) {
+                Ok((res, did_recycle)) => ("ok".into(), json!({ "result": res, "recycled_original": did_recycle })),
+                Err(e) => ("error".into(), json!({ "error": e.to_string() })),
+            }
+        }
         "list_drives" => {
             let d = scanner::list_drives();
             ("ok".into(), serde_json::to_value(d).unwrap_or(json!([])))

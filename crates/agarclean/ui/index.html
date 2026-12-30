@@ -93,6 +93,9 @@
       <!-- OVERVIEW -->
       <section class="view active" id="view-overview">
         <div class="summary-strip" id="overview-summary"></div>
+        <div id="autopilot-panel" class="panel mt" hidden></div>
+        <h2 class="section-heading">Quick Folders (Auto-Discovered)</h2>
+        <div class="prompt-chips" id="smart-folder-chips"></div>
         <h2 class="section-heading">Connected Drives</h2>
         <div class="drive-grid" id="drives-grid">
           <div class="empty-state">Reading live disk capacities from the operating system...</div>
@@ -108,7 +111,7 @@
         <form class="panel control-bar" id="diskmap-form">
           <div class="field grow">
             <label for="dm-path">Drive or Folder Path</label>
-            <input id="dm-path" type="text" placeholder="e.g. E:\ or F:\PROJECTS" required>
+            <div class="input-with-btn"><input id="dm-path" type="text" placeholder="Drop a folder here or click Browse..." required><button class="btn btn-secondary btn-sm pick-btn" data-target="dm-path" data-mode="folder" type="button">Browse</button></div>
           </div>
           <div class="field narrow">
             <label for="dm-depth">Ring Depth</label>
@@ -153,7 +156,7 @@
         <form class="panel control-bar" id="scan-form">
           <div class="field grow">
             <label for="scan-path">Directory or Drive</label>
-            <input id="scan-path" type="text" placeholder="e.g. D:\ or F:\PROJECTS" required>
+            <div class="input-with-btn"><input id="scan-path" type="text" placeholder="Drop a folder here or click Browse..." required><button class="btn btn-secondary btn-sm pick-btn" data-target="scan-path" data-mode="folder" type="button">Browse</button></div>
           </div>
           <div class="field narrow">
             <label for="scan-depth">Max Depth</label>
@@ -171,7 +174,7 @@
         <form class="panel control-bar" id="dupes-form">
           <div class="field grow">
             <label for="dupes-paths">Paths (comma-separated)</label>
-            <input id="dupes-paths" type="text" placeholder="e.g. D:\Photos, F:\Downloads" required>
+            <div class="input-with-btn"><input id="dupes-paths" type="text" placeholder="Click Browse or drop folders..." required><button class="btn btn-secondary btn-sm pick-btn" data-target="dupes-paths" data-mode="folder" type="button">Browse</button></div>
           </div>
           <div class="field narrow">
             <label for="dupes-min-mb">Min MB</label>
@@ -206,12 +209,23 @@
       <!-- BACKUPS & COMPRESSION -->
       <section class="view" id="view-backups">
         <div class="panel mb">
+          <div class="toolbar-row">
+            <div>
+              <h2>Auto-Zipper Candidates (Zero Config)</h2>
+              <div class="muted small">AgarClean automatically spots large compressible folders and picks the best format (<code>.7z</code> or <code>.zip</code>) and level for you.</div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="autozip-scan-btn" type="button">Find Auto-Zip Folders</button>
+          </div>
+          <div id="autozip-candidates"><div class="empty-state small">Click "Find Auto-Zip Folders" or drop any folder anywhere onto AgarClean to auto-compress it in one click.</div></div>
+        </div>
+
+        <div class="panel mb">
           <h2>Compression &amp; Extraction Studio</h2>
           <p class="muted small">Pack folders or files into native Rust <code>.zip</code> or 7-Zip LZMA2 <code>.7z</code> (with optional AES-256 header encryption) and verify savings + SHA-256.</p>
           <div class="split-two mt-sm">
             <form id="compress-form" class="stack-form">
-              <div class="field"><label for="cmp-in">Input File or Folder</label><input id="cmp-in" required placeholder="e.g. D:\ProjectNotes"></div>
-              <div class="field"><label for="cmp-out">Output Archive Path</label><input id="cmp-out" required placeholder="e.g. F:\Archives\ProjectNotes.zip"></div>
+              <div class="field"><label for="cmp-in">Input File or Folder</label><div class="input-with-btn"><input id="cmp-in" required placeholder="Drop folder or click Browse..."><button class="btn btn-secondary btn-sm pick-btn" data-target="cmp-in" data-mode="folder" type="button">Browse</button></div></div>
+              <div class="field"><label for="cmp-out">Output Archive Path (or leave auto via Auto-Zip)</label><input id="cmp-out" required placeholder="e.g. F:\Archives\ProjectNotes.zip"></div>
               <div class="row-2">
                 <div class="field">
                   <label for="cmp-fmt">Format</label>
@@ -425,6 +439,26 @@ agarclean mcp</pre>
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Global Drag & Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div class="drop-box">
+      <img src="/logo.svg" width="52" height="52" alt="AgarClean emblem">
+      <h2>Drop file or folder to inspect</h2>
+      <p>AgarClean will find it automatically and offer 1-click Auto-Zip, Disk Map, Duplicate Scan, Secret Check, or AI Audit.</p>
+    </div>
+  </div>
+
+  <!-- Drop Action Sheet Modal -->
+  <div class="modal-backdrop" id="drop-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="drop-modal-title">
+      <div class="modal-head">
+        <h2 id="drop-modal-title">Dropped Item Ready</h2>
+        <button class="msg-copy" id="drop-modal-close" type="button">Close</button>
+      </div>
+      <div id="drop-modal-body"></div>
+    </div>
   </div>
 
   <!-- Confirmation Modal -->

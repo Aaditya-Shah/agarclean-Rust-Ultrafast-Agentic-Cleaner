@@ -241,6 +241,7 @@
 
       renderOverview(data);
       renderDriveChips();
+      loadSmartFolders();
       updateActiveModelPill();
       renderMcpConfig(data.exe_path);
       populateAgentProviderSelect();
@@ -357,13 +358,15 @@
         <div class="toolbar-row tight">
           <div class="pool-legend">${legend}</div>
           <div class="btn-group">
-            <button class="btn btn-primary btn-sm" type="button" id="hero-open-map">Open Disk Map</button>
+            <button class="btn btn-primary btn-sm" type="button" id="hero-autopilot">Run Auto Pilot</button>
+            <button class="btn btn-secondary btn-sm" type="button" id="hero-open-map">Disk Map</button>
             <button class="btn btn-secondary btn-sm" type="button" id="hero-open-cleaner">Safe Cleaner</button>
             <button class="btn btn-ghost btn-sm" type="button" id="hero-open-agent">AI Agent</button>
           </div>
         </div>
       </div>
     `;
+    const hap = $("#hero-autopilot"); if (hap) hap.onclick = runAutoPilot;
     const hm = $("#hero-open-map"); if (hm) hm.onclick = () => { const f = drives[0]; if (f) { $("#dm-path").value = f.mount_point; switchView("diskmap"); loadDiskMap(f.mount_point); } else switchView("diskmap"); };
     const hc = $("#hero-open-cleaner"); if (hc) hc.onclick = () => switchView("cleaner");
     const ha = $("#hero-open-agent"); if (ha) ha.onclick = () => switchView("agent");
@@ -1164,6 +1167,198 @@
     } catch (e) { $("#doctor-output").innerHTML = `<div class="error-box">${esc(e.message)}</div>`; }
   }
   $("#doctor-run").addEventListener("click", loadDoctor);
+
+  // ===== AUTO-DISCOVERY, BROWSE PICKER, AUTOPILOT, AUTO-ZIP & DRAG-AND-DROP =====
+  async function loadSmartFolders() {
+    const box = $("#smart-folder-chips");
+    if (!box) return;
+    try {
+      const list = await api("/api/discover");
+      box.innerHTML = list.filter((t) => t.kind !== "drive").slice(0, 12).map((t) =>
+        `<button type="button" class="chip smart-chip" data-path="${esc(t.path)}" title="${esc(t.path)}">${esc(t.label)} · ${esc(t.quick_human)}</button>`
+      ).join("") || `<span class="muted small">No user folders detected automatically.</span>`;
+      $$(".smart-chip").forEach((b) => b.addEventListener("click", () => openDropActions(b.dataset.path)));
+    } catch (_) { box.innerHTML = ""; }
+  }
+
+  $$(".pick-btn").forEach((btn) => btn.addEventListener("click", async () => {
+    const orig = btn.textContent;
+    btn.disabled = true; btn.textContent = "...";
+    try {
+      const res = await api("/api/pick-path", { method: "POST", body: JSON.stringify({ mode: btn.dataset.mode || "folder" }) });
+      if (res.path) {
+        const inp = document.getElementById(btn.dataset.target);
+        if (inp) {
+          inp.value = res.path;
+          if (btn.dataset.target === "cmp-in" && !$("#cmp-out").value.trim()) {
+            $("#cmp-out").value = `${res.path.replace(/[\\\/]+$/, "")}.zip`;
+          }
+          toast(`Selected: ${res.path}`);
+        }
+      }
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = orig; }
+  }));
+
+  async function runAutoPilot() {
+    const panel = $("#autopilot-panel");
+    panel.hidden = false;
+    panel.innerHTML = `<div class="empty-state small">Researching drives, user folders, safe caches, auto-zip candidates, and Windows shell health...</div>`;
+    try {
+      const data = await api("/api/autopilot", { method: "POST" });
+      const activeCaches = (data.safe_caches || []).filter((c) => c.exists && c.bytes > 0);
+      const cands = data.compress_candidates || [];
+      const issues = data.shell_issues || [];
+      panel.innerHTML = `
+        <div class="toolbar-row">
+          <div>
+            <h2>Auto Pilot Plan Ready</h2>
+            <div class="muted small">Safe caches: <strong>${esc(data.total_cache_human)}</strong> · Auto-zip candidates: <strong>${cands.length}</strong> · Shell issues: <strong>${issues.length}</strong></div>
+          </div>
+          <div class="btn-group">
+            <button class="btn btn-primary btn-sm" id="ap-clean-all" type="button" ${activeCaches.length ? "" : "disabled"}>Clean Safe Caches (${esc(data.total_cache_human)})</button>
+            <button class="btn btn-ghost btn-sm" id="ap-close" type="button">Dismiss</button>
+          </div>
+        </div>
+        ${cands.length ? `
+          <div class="small muted">One-click Auto-Zip candidates (optimal .7z/.zip chosen automatically):</div>
+          <div class="auto-grid">
+            ${cands.slice(0, 6).map((c) => `
+              <div class="auto-card">
+                <div class="toolbar-row tight"><strong>${esc(c.name)}</strong><span class="tag tag-ok">${esc(c.recommended_format)} L${c.recommended_level}</span></div>
+                <div class="small muted">${esc(c.human)} · ${c.files} files</div>
+                <div class="small muted">${esc(c.reason)}</div>
+                <button class="btn btn-secondary btn-sm ap-zip-btn" type="button" data-path="${esc(c.path)}">Auto Zip Now</button>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div class="note-banner mt-sm">No large compressible folders found yet.</div>`}
+      `;
+      $("#ap-close").onclick = () => { panel.hidden = true; };
+      $("#ap-clean-all").onclick = async () => {
+        const ids = activeCaches.filter((c) => c.risk === "low").map((c) => c.id);
+        if (!ids.length) return toast("No low-risk caches available.", true);
+        const ok = await confirmDialog("Auto Clean Safe Caches", `Clean ${ids.length} low-risk cache folders? Logins, bookmarks, documents, and backups are untouched.`, "medium");
+        if (!ok) return;
+        const res = await api("/api/caches/clean", { method: "POST", body: JSON.stringify({ target_ids: ids, dry_run: false }) });
+        toast(`Reclaimed ${res.reclaimed_human} safely!`);
+        bootstrap(); runAutoPilot();
+      };
+      $$(".ap-zip-btn").forEach((b) => b.addEventListener("click", async () => {
+        b.disabled = true; b.textContent = "Zipping...";
+        try {
+          const r = await api("/api/compress/auto", { method: "POST", body: JSON.stringify({ input: b.dataset.path, recycle_original: false }) });
+          toast(`Auto-zipped (${r.result.saved_percent}% saved): ${r.result.output}`);
+          b.textContent = `Done (${r.result.saved_percent}%)`;
+          bootstrap();
+        } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Auto Zip Now"; }
+      }));
+    } catch (e) {
+      panel.innerHTML = `<div class="error-box">Auto Pilot failed: ${esc(e.message)}</div>`;
+    }
+  }
+
+  const azBtn = $("#autozip-scan-btn");
+  if (azBtn) azBtn.addEventListener("click", async () => {
+    const box = $("#autozip-candidates");
+    box.innerHTML = `<div class="empty-state small">Searching your user and project folders for compressible targets...</div>`;
+    azBtn.disabled = true;
+    try {
+      const list = await api("/api/compress/candidates", { method: "POST", body: JSON.stringify({ min_mb: 10 }) });
+      if (!list.length) {
+        box.innerHTML = `<div class="empty-state small">No compressible folders over 10 MB found right now.</div>`;
+        return;
+      }
+      box.innerHTML = `<div class="auto-grid">${list.map((c) => `
+        <div class="auto-card">
+          <div class="toolbar-row tight"><strong>${esc(c.name)}</strong><span class="tag tag-ok">${esc(c.recommended_format)} L${c.recommended_level}</span></div>
+          <div class="small mono muted">${esc(c.path)}</div>
+          <div class="small muted">${esc(c.human)} · ${c.files} files · ${esc(c.reason)}</div>
+          <div class="btn-group">
+            <button class="btn btn-primary btn-sm az-run" type="button" data-path="${esc(c.path)}" data-rec="false">Auto Zip</button>
+            <button class="btn btn-secondary btn-sm az-run" type="button" data-path="${esc(c.path)}" data-rec="true">Zip + Recycle</button>
+          </div>
+        </div>
+      `).join("")}</div>`;
+      $$(".az-run").forEach((b) => b.addEventListener("click", async () => {
+        const rec = b.dataset.rec === "true";
+        if (rec) {
+          const ok = await confirmDialog("Auto Zip & Recycle Original", "After creating and SHA-256 verifying the archive, the original folder will be moved to Recycle Bin.", "high", b.dataset.path);
+          if (!ok) return;
+        }
+        b.disabled = true; b.textContent = "Zipping...";
+        try {
+          const r = await api("/api/compress/auto", { method: "POST", body: JSON.stringify({ input: b.dataset.path, recycle_original: rec }) });
+          toast(`Auto-zipped ${r.result.compressed_human} (${r.result.saved_percent}% saved)${r.recycled_original ? ", original recycled" : ""}.`);
+          b.textContent = "Done";
+          bootstrap();
+        } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Auto Zip"; }
+      }));
+    } catch (e) { box.innerHTML = `<div class="error-box">${esc(e.message)}</div>`; }
+    finally { azBtn.disabled = false; }
+  });
+
+  function openDropActions(resolvedPath) {
+    const m = $("#drop-modal");
+    const isArchive = /\.(zip|7z|rar|tar)$/i.test(resolvedPath);
+    $("#drop-modal-title").textContent = "What would you like to do?";
+    $("#drop-modal-body").innerHTML = `
+      <div class="code-box small">${esc(resolvedPath)}</div>
+      <div class="auto-grid mt">
+        <button class="btn btn-primary btn-sm" id="da-autozip" type="button">Auto Zip (optimal .7z/.zip)</button>
+        <button class="btn btn-secondary btn-sm" id="da-diskmap" type="button">Open Disk Map</button>
+        <button class="btn btn-secondary btn-sm" id="da-dupes" type="button">Find Duplicates</button>
+        <button class="btn btn-secondary btn-sm" id="da-secrets" type="button">Scan for Secrets</button>
+        ${isArchive ? `<button class="btn btn-secondary btn-sm" id="da-inspect" type="button">Inspect Archive</button>` : ""}
+        <button class="btn btn-ghost btn-sm" id="da-agent" type="button">Ask AI Agent</button>
+      </div>
+    `;
+    m.hidden = false;
+    const close = () => { m.hidden = true; };
+    $("#drop-modal-close").onclick = close;
+    $("#da-autozip").onclick = async () => {
+      close(); toast("Auto-compressing...");
+      try {
+        const r = await api("/api/compress/auto", { method: "POST", body: JSON.stringify({ input: resolvedPath, recycle_original: false }) });
+        toast(`Saved ${r.result.saved_percent}% -> ${r.result.output}`);
+        bootstrap();
+      } catch (e) { toast(e.message, true); }
+    };
+    $("#da-diskmap").onclick = () => { close(); $("#dm-path").value = resolvedPath; switchView("diskmap"); loadDiskMap(resolvedPath); };
+    $("#da-dupes").onclick = () => { close(); $("#dupes-paths").value = resolvedPath; switchView("duplicates"); $("#dupes-form").requestSubmit(); };
+    $("#da-secrets").onclick = () => { close(); $("#sec-path").value = resolvedPath; switchView("vault"); $("#secrets-form").requestSubmit(); };
+    const insp = $("#da-inspect");
+    if (insp) insp.onclick = () => { close(); $("#arch-path").value = resolvedPath; switchView("backups"); $("#archive-form").requestSubmit(); };
+    $("#da-agent").onclick = () => { close(); switchView("agent"); $("#chat-prompt").value = `Analyze ${resolvedPath} and tell me what I should clean, auto-zip, or back up.`; $("#chat-form").requestSubmit(); };
+  }
+
+  let dragDepth = 0;
+  const overlay = $("#drop-overlay");
+  window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; overlay.hidden = false; });
+  window.addEventListener("dragover", (e) => { e.preventDefault(); });
+  window.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (dragDepth === 0) overlay.hidden = true; });
+  window.addEventListener("drop", async (e) => {
+    e.preventDefault(); dragDepth = 0; overlay.hidden = true;
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || !files.length) return;
+    const f = files[0];
+    toast(`Finding "${f.name}" on your drives...`);
+    try {
+      const res = await api("/api/resolve-name", { method: "POST", body: JSON.stringify({ name: f.name, size: f.size > 0 ? f.size : null }) });
+      if (res.matches && res.matches.length === 1) {
+        openDropActions(res.matches[0]);
+      } else if (res.matches && res.matches.length > 1) {
+        const m = $("#drop-modal");
+        $("#drop-modal-title").textContent = `Found ${res.matches.length} matches for "${f.name}"`;
+        $("#drop-modal-body").innerHTML = `<div class="stack-form">${res.matches.map((mp) => `<button class="btn btn-secondary btn-sm mono match-pick" type="button" data-p="${esc(mp)}">${esc(mp)}</button>`).join("")}</div>`;
+        m.hidden = false;
+        $("#drop-modal-close").onclick = () => { m.hidden = true; };
+        $$(".match-pick").forEach((b) => b.addEventListener("click", () => openDropActions(b.dataset.p)));
+      } else {
+        toast(`Could not auto-locate "${f.name}" quickly. Click Browse to select it.`, true);
+      }
+    } catch (err) { toast(err.message, true); }
+  });
 
   bootstrap();
 })();

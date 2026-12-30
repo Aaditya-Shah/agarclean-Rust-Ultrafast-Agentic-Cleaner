@@ -167,6 +167,22 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Self-discover user folders, project roots, drives, and auto-zip candidates
+    Discover {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Smart auto-zipper: auto-picks optimal format (.7z or .zip), level, and safe output path
+    AutoZip {
+        #[arg(short, long)]
+        input: String,
+        #[arg(short, long)]
+        out_dir: Option<String>,
+        #[arg(long)]
+        recycle_original: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Extract a .zip, .7z, .rar, or .tar archive
     Extract {
         #[arg(short, long)]
@@ -428,6 +444,32 @@ async fn main() -> anyhow::Result<()> {
                 println!("Compressed {} ({}) -> {} ({}) | {:.1}% saved | {} ms | SHA-256 {}", res.input, res.original_human, res.output, res.compressed_human, res.saved_percent, res.elapsed_ms, &res.sha256[..12]);
             }
         }
+        Commands::Discover { json } => {
+            let targets = scanner::discover_smart_targets();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&targets)?);
+            } else {
+                for t in targets {
+                    println!("  {:<22} {:<10} {:>10}  {}", t.label, t.kind, t.quick_human, t.path);
+                }
+            }
+        }
+        Commands::AutoZip { input, out_dir, recycle_original, json } => {
+            let (res, rec) = compression::auto_compress_smart(
+                &paths,
+                &PathBuf::from(&input),
+                out_dir.as_deref().map(PathBuf::from).as_deref(),
+                recycle_original,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&json!({ "result": res, "recycled_original": rec }))?);
+            } else {
+                println!(
+                    "Auto-Compressed {} ({}) -> {} ({}) [{} L{}] | {:.1}% saved | recycled_original={}",
+                    res.input, res.original_human, res.output, res.compressed_human, res.format, res.level, res.saved_percent, rec
+                );
+            }
+        }
         Commands::Extract { input, dest, passphrase, json } => {
             let res = compression::extract_archive(&paths, &PathBuf::from(&input), &PathBuf::from(&dest), passphrase.as_deref())?;
             if json {
@@ -532,6 +574,12 @@ async fn start_gui(paths: AppPaths, port: u16, no_open: bool) -> anyhow::Result<
         .route("/app.js", get(serve_js))
         .route("/logo.svg", get(serve_logo))
         .route("/api/bootstrap", get(api_bootstrap))
+        .route("/api/discover", get(api_discover))
+        .route("/api/autopilot", post(api_autopilot))
+        .route("/api/resolve-name", post(api_resolve_name))
+        .route("/api/pick-path", post(api_pick_path))
+        .route("/api/compress/candidates", post(api_compress_candidates))
+        .route("/api/compress/auto", post(api_auto_compress))
         .route("/api/drives", get(api_drives))
         .route("/api/scan", post(api_scan))
         .route("/api/disk-map", post(api_disk_map))
@@ -1011,4 +1059,108 @@ async fn api_open_folder(State(st): State<Arc<AppState>>, headers: HeaderMap, Js
         let _ = Command::new("explorer.exe").arg(&p).spawn();
     }
     Json(json!({ "ok": true })).into_response()
+}
+
+async fn api_discover(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let res = tokio::task::spawn_blocking(scanner::discover_smart_targets).await;
+    match res {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn api_autopilot(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let res = tokio::task::spawn_blocking(|| {
+        let targets = scanner::discover_smart_targets();
+        let caches = cleaner::discover_safe_caches();
+        let doctor = shell_doctor::diagnose();
+        let roots: Vec<PathBuf> = targets
+            .iter()
+            .filter(|t| t.kind == "user" || t.kind == "projects")
+            .map(|t| PathBuf::from(&t.path))
+            .collect();
+        let candidates = compression::find_compress_candidates(&roots, 20 * 1024 * 1024, 12);
+        let total_cache: u64 = caches.iter().map(|c| c.bytes).sum();
+        json!({
+            "smart_targets": targets,
+            "safe_caches": caches,
+            "total_cache_bytes": total_cache,
+            "total_cache_human": format_bytes(total_cache),
+            "compress_candidates": candidates,
+            "shell_issues": doctor.issues,
+            "disconnected_drives": doctor.disconnected_drives
+        })
+    }).await;
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ResolveReq { name: String, size: Option<u64> }
+async fn api_resolve_name(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<ResolveReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let res = tokio::task::spawn_blocking(move || scanner::resolve_by_name_and_size(&req.name, req.size, 5)).await;
+    match res {
+        Ok(matches) => Json(json!({ "matches": matches })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PickReq { mode: Option<String> }
+async fn api_pick_path(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<PickReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let mode = req.mode.unwrap_or_else(|| "folder".into());
+    let res = tokio::task::spawn_blocking(move || system_cmds::pick_native_path(&mode)).await;
+    match res {
+        Ok(Ok(opt)) => Json(json!({ "path": opt })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CandReq { roots: Option<Vec<String>>, min_mb: Option<u64> }
+async fn api_compress_candidates(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<CandReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let res = tokio::task::spawn_blocking(move || {
+        let roots: Vec<PathBuf> = match req.roots {
+            Some(r) if !r.is_empty() => r.into_iter().map(PathBuf::from).collect(),
+            _ => scanner::discover_smart_targets()
+                .into_iter()
+                .filter(|t| t.kind == "user" || t.kind == "projects")
+                .map(|t| PathBuf::from(t.path))
+                .collect(),
+        };
+        let min_b = req.min_mb.unwrap_or(10) * 1024 * 1024;
+        compression::find_compress_candidates(&roots, min_b, 20)
+    }).await;
+    match res {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AutoZipReq { input: String, out_dir: Option<String>, recycle_original: Option<bool> }
+async fn api_auto_compress(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(req): Json<AutoZipReq>) -> Response {
+    if let Err(r) = check_auth(&headers, &st.token) { return r; }
+    let paths = st.paths.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        compression::auto_compress_smart(
+            &paths,
+            &PathBuf::from(req.input),
+            req.out_dir.as_deref().map(PathBuf::from).as_deref(),
+            req.recycle_original.unwrap_or(false),
+        )
+    }).await;
+    match res {
+        Ok(Ok((r, rec))) => Json(json!({ "result": r, "recycled_original": rec })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
 }
